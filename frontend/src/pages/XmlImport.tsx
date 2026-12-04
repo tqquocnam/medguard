@@ -9,7 +9,7 @@ import {
   SafetyCertificateOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
-import { Alert, Button, Input, Progress, Radio, Steps, Table, Tag, Upload, message } from "antd";
+import { Alert, Button, Input, Popconfirm, Progress, Radio, Steps, Table, Tag, Upload, message } from "antd";
 import type { TableColumnsType, UploadFile } from "antd";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -121,6 +121,7 @@ export default function XmlImport() {
   const [analyzing, setAnalyzing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [result, setResult] = useState<AnalyzeResult>();
+  const [schedule, setSchedule] = useState<{ xml: string; date: string; version: string | null; visits: number }>();
   const [canImport, setCanImport] = useState(false);
   const [importPercent, setImportPercent] = useState(0);
   const [importStatus, setImportStatus] = useState<ImportStatus>("idle");
@@ -152,6 +153,7 @@ export default function XmlImport() {
   const groupLabel = treatmentGroup === "GENERAL" ? "KCB thông thường" : "Y học cổ truyền";
 
   function resetAnalysis() {
+    setSchedule(undefined);
     setResult(undefined);
     setCanImport(false);
     setImportPercent(0);
@@ -184,6 +186,25 @@ export default function XmlImport() {
     formData.append("treatmentGroup", treatmentGroup);
 
     try {
+      const header = await file.slice(0, 4096).text();
+      if (/<MedGuardSchedule(?:\s|>)/.test(header)) {
+        if (file.size > 12_000_000) throw new Error("File XML lịch dự kiến vượt 12 MB.");
+        const xml = await file.text();
+        const root = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+        const date = Array.from(root.children).find((child) => child.tagName === "date")?.textContent?.trim();
+        if (root.tagName !== "MedGuardSchedule" || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          throw new Error("Không đọc được ngày thanh toán trong XML lịch dự kiến.");
+        }
+
+        const { data } = await apiClient.post<{ version: string | null; visits: number }>(
+          `/order-schedule/${date}/xml/preview`, { xml },
+        );
+        if (!mounted.current) return;
+        setSchedule({ xml, date, ...data });
+        setCanImport(true);
+        return;
+      }
+
       const response = await apiClient.post("/xml/analyze", formData);
 
       if (!mounted.current) return;
@@ -251,7 +272,7 @@ export default function XmlImport() {
   async function handleImport() {
     const file = selectedFile?.originFileObj;
 
-    if (!file || !result || !canImport || imported || operationLock.current) {
+    if (!file || (!result && !schedule) || !canImport || imported || operationLock.current) {
       return;
     }
 
@@ -266,6 +287,16 @@ export default function XmlImport() {
     formData.append("treatmentGroup", treatmentGroup);
 
     try {
+      if (schedule) {
+        const { date, xml, version } = schedule;
+        await apiClient.post(`/order-schedule/${date}/xml`, { xml, version });
+        if (!mounted.current) return;
+        setImportStatus("done");
+        setImportPercent(100);
+        setCanImport(false);
+        return;
+      }
+
       const response = await apiClient.post("/xml/upload", formData);
 
       if (!mounted.current) return;
@@ -418,7 +449,7 @@ export default function XmlImport() {
     },
   ];
 
-  const currentStep = imported ? 3 : result && canImport ? 2 : selectedFile ? 1 : 0;
+  const currentStep = imported ? 3 : (result || schedule) && canImport ? 2 : selectedFile ? 1 : 0;
 
   const statusTitle = importing
     ? "Đang import hồ sơ"
@@ -603,18 +634,40 @@ export default function XmlImport() {
             >
               {analyzing ? "Đang kiểm tra" : "Kiểm tra dữ liệu"}
             </Button>
-            <Button
-              type="primary"
-              icon={imported ? <CheckCircleFilled /> : <CloudUploadOutlined />}
-              loading={importing}
-              disabled={!canImport || busy || imported}
-              onClick={handleImport}
-            >
-              {importing ? "Đang import" : imported ? "Đã import" : "Import hồ sơ"}
-            </Button>
+            {schedule?.version && !imported ? (
+              <Popconfirm title="Thay bản lịch dự kiến đã lưu cho ngày này?" onConfirm={handleImport} okText="Nhập lịch" cancelText="Hủy">
+                <Button
+                  type="primary"
+                  icon={<CloudUploadOutlined />}
+                  loading={importing}
+                  disabled={!canImport || busy}
+                >Nhập lịch dự kiến</Button>
+              </Popconfirm>
+            ) : (
+              <Button
+                type="primary"
+                icon={imported ? <CheckCircleFilled /> : <CloudUploadOutlined />}
+                loading={importing}
+                disabled={!canImport || busy || imported}
+                onClick={handleImport}
+              >
+                {importing ? "Đang import" : imported ? "Đã import" : schedule ? "Nhập lịch dự kiến" : "Import hồ sơ"}
+              </Button>
+            )}
           </div>
         </div>
       </section>
+
+      {schedule && !busy && (
+        <Alert
+          className="mgxi-alert"
+          showIcon
+          type={imported ? "success" : "info"}
+          title={imported ? "Đã nhập lịch dự kiến" : "XML lịch dự kiến đã sẵn sàng"}
+          description={`Ngày thanh toán ${schedule.date.split("-").reverse().join("/")} · ${schedule.visits} lượt khám`}
+          action={imported ? <Link to={`/order-schedule?date=${schedule.date}`}>Xem lịch đã nhập</Link> : undefined}
+        />
+      )}
 
       {!busy && !result && notice && (
         <Alert

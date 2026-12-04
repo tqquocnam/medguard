@@ -216,7 +216,7 @@ router.get("/:date/xml", async (req, res) => {
   }));
 });
 
-router.post("/:date/xml", async (req, res) => {
+router.post(["/:date/xml", "/:date/xml/preview"], async (req, res) => {
   let transfer;
   try {
     transfer = readScheduleXml(req.body?.xml);
@@ -231,8 +231,9 @@ router.post("/:date/xml", async (req, res) => {
     res.status(400).json({ message: "Chi nhánh hoặc ngày thanh toán trong XML không khớp với màn hình hiện tại." });
     return;
   }
+  const preview = req.path.endsWith("/preview");
   const version = req.body?.version;
-  if (version !== null && (typeof version !== "string" || version.length > 40)) {
+  if (!preview && version !== null && (typeof version !== "string" || version.length > 40)) {
     res.status(400).json({ message: "Phiên bản lịch hiện tại không hợp lệ." });
     return;
   }
@@ -263,6 +264,10 @@ router.post("/:date/xml", async (req, res) => {
   }
 
   const current = await getDraft(branch, date);
+  if (preview) {
+    res.json({ version: current?.generatedAt ?? null, visits: scheduled.length });
+    return;
+  }
   if ((current?.generatedAt ?? null) !== version) {
     res.status(409).json({ message: "Lịch đã thay đổi. Vui lòng tải lại trang trước khi nhập." });
     return;
