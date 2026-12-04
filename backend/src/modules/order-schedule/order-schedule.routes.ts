@@ -33,6 +33,10 @@ function isSettings(value: unknown): value is Settings {
 
 const router = Router();
 
+const eligibleVisits = `branch_id = $1 AND ngay_ttoan::date = $2::date
+  AND ngay_vao::date = ngay_ra::date
+  AND btrim(ma_loai_kcb::text) IN ('1', '2', '01', '02')`;
+
 router.use("/:date", (req, res, next) => {
   const value = req.params.date;
   const date = new Date(value + "T00:00:00Z");
@@ -62,9 +66,7 @@ router.post("/:date", async (req, res) => {
               to_char(ngay_vao, 'HH24:MI:SS') AS arrival, to_char(ngay_ra, 'HH24:MI:SS') AS departure,
               to_char(ngay_vao, 'YYYY-MM-DD') AS "workDate"
          FROM core.medical_cases
-        WHERE branch_id = $1 AND ngay_ttoan::date = $2::date
-          AND ngay_vao::date = ngay_ra::date
-          AND btrim(ma_loai_kcb::text) IN ('1', '2', '01', '02')
+        WHERE ${eligibleVisits}
         ORDER BY ngay_vao, ngay_ra, ma_lk, id`,
       [branchId, date],
     );
@@ -140,6 +142,22 @@ async function getDraft(branchId: string, date: string) {
 
 router.get("/:date", async (_req, res) => {
   res.json(await getDraft(requireBranch(), res.locals.paymentDate));
+});
+
+router.get("/:date/services", async (_req, res) => {
+  const result = await db.query<{ code: string; name: string | null }>(
+    `SELECT btrim(e.item_code) AS code, MIN(NULLIF(btrim(e.item_name), '')) AS name
+       FROM core.medical_events e
+       JOIN (SELECT id FROM core.medical_cases WHERE ${eligibleVisits}) mc
+         ON mc.id = e.medical_case_id
+      WHERE e.branch_id = $1 AND e.source_type = 'XML3'
+        AND e.raw_data->>'MA_NHOM' IS DISTINCT FROM '13'
+        AND btrim(e.item_code) ~ '^[A-Za-z0-9_.-]{1,64}$'
+      GROUP BY btrim(e.item_code)
+      ORDER BY name NULLS LAST, code`,
+    [requireBranch(), res.locals.paymentDate],
+  );
+  res.json(result.rows);
 });
 
 router.get("/:date/excel", async (req, res) => {

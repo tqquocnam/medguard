@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Popconfirm, Space, Table, Tag, Timeline,
+  Alert, Button, Card, DatePicker, Form, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Timeline,
 } from "antd";
 import { DownloadOutlined, PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
@@ -32,6 +32,7 @@ type Visit = {
   slots: Slot[];
   reason?: string;
 };
+type Service = { code: string; name: string | null };
 type Draft = { generatedAt: string; visits: Visit[]; settings: Settings };
 
 const labels = {
@@ -53,6 +54,9 @@ const originalTime = (value: string | null) => value && /^\d{12,14}$/.test(value
 
 function ScheduleDay({ date }: { date: string }) {
   const [form] = Form.useForm<FormValues>();
+  const entries = Form.useWatch("entries", form) as FormValues["entries"] | undefined;
+  const [services, setServices] = useState<Service[]>([]);
+  const [serviceStatus, setServiceStatus] = useState<"loading" | "ready" | "error">("loading");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [selected, setSelected] = useState<Visit | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,6 +85,20 @@ function ScheduleDay({ date }: { date: string }) {
       });
     return () => controller.abort();
   }, [date, form]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiClient.get<Service[]>(`/order-schedule/${date}/services`, { signal: controller.signal })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        setServices(data);
+        setServiceStatus("ready");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setServiceStatus("error");
+      });
+    return () => controller.abort();
+  }, [date]);
 
   async function generate(values: FormValues) {
     const entries = values.entries ?? [];
@@ -129,6 +147,10 @@ function ScheduleDay({ date }: { date: string }) {
   const visits = draft?.visits ?? [];
   const scheduledCount = visits.filter((visit) => !visit.reason).length;
   const minuteRules = [{ required: true, type: "integer" as const, min: 1, max: 180 }];
+  const serviceOptions = services.map(({ code, name }) => ({
+    value: code,
+    label: name ? `${code} · ${name}` : code,
+  }));
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       {error && <Alert type="error" showIcon title={error} />}
@@ -148,23 +170,45 @@ function ScheduleDay({ date }: { date: string }) {
           <Form.List name="entries">
             {(fields, { add, remove }) => (
               <>
-                {fields.map(({ key, name }) => (
-                  <div key={key}>
-                    <Space wrap align="start">
-                      <Form.Item name={[name, "code"]} label="Mã dịch vụ" rules={[{ required: true, pattern: /^[\w.-]{1,64}$/ }]}>
-                        <Input placeholder="18.0015.0001" />
-                      </Form.Item>
-                      <Form.Item name={[name, "min"]} label="Từ (phút)" rules={minuteRules}>
-                        <InputNumber min={1} max={180} />
-                      </Form.Item>
-                      <Form.Item name={[name, "max"]} label="Đến (phút)" rules={minuteRules}>
-                        <InputNumber min={1} max={180} />
-                      </Form.Item>
-                      <Button type="link" danger onClick={() => remove(name)}>Xóa khoảng giờ</Button>
-                    </Space>
-                  </div>
-                ))}
-                <Button icon={<PlusOutlined />} onClick={() => add({ min: 2, max: 6 })}>Thêm mã dịch vụ</Button>
+                {serviceStatus === "error" && <Alert type="warning" showIcon title="Không tải được danh sách dịch vụ XML3. Tải lại trang để thử lại." />}
+                {fields.map(({ key, name }) => {
+                  const current = entries?.[name]?.code;
+                  const options = serviceOptions.map((option) => ({
+                    ...option,
+                    disabled: entries?.some((entry, index) => index !== name && entry?.code === option.value),
+                  }));
+                  if (current && !options.some((option) => option.value === current)) {
+                    options.unshift({ value: current, label: current, disabled: false });
+                  }
+                  return (
+                    <div key={key}>
+                      <Space wrap align="start">
+                        <Form.Item name={[name, "code"]} label="Mã dịch vụ" rules={[{ required: true, pattern: /^[\w.-]{1,64}$/ }]}>
+                          <Select
+                            showSearch={{ optionFilterProp: "label" }}
+                            loading={serviceStatus === "loading"}
+                            placeholder="Tìm mã hoặc tên trong XML3"
+                            notFoundContent={serviceStatus === "loading" ? "Đang tải dịch vụ" : "Không có dịch vụ phù hợp"}
+                            options={options}
+                            style={{ width: "min(340px, 65vw)" }}
+                          />
+                        </Form.Item>
+                        <Form.Item name={[name, "min"]} label="Từ (phút)" rules={minuteRules}>
+                          <InputNumber min={1} max={180} />
+                        </Form.Item>
+                        <Form.Item name={[name, "max"]} label="Đến (phút)" rules={minuteRules}>
+                          <InputNumber min={1} max={180} />
+                        </Form.Item>
+                        <Button type="link" danger onClick={() => remove(name)}>Xóa khoảng giờ</Button>
+                      </Space>
+                    </div>
+                  );
+                })}
+                <Button
+                  icon={<PlusOutlined />}
+                  disabled={!serviceOptions.some(({ value }) => !entries?.some((entry) => entry?.code === value))}
+                  onClick={() => add({ ...form.getFieldValue("defaultDuration") })}
+                >Thêm mã dịch vụ</Button>
               </>
             )}
           </Form.List>
