@@ -3,6 +3,7 @@ import {
   Alert, Button, Card, DatePicker, Form, InputNumber, Modal, Popconfirm, Space, Table, Tag, Timeline,
 } from "antd";
 import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import apiClient from "../api/apiClient";
 
@@ -325,9 +326,15 @@ function ScheduleDay({ date }: { date: string }) {
 }
 
 export default function OrderSchedule() {
-  const [date, setDate] = useState(() => new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
-  }).format(new Date()));
+  const [params] = useSearchParams();
+  const [date, setDate] = useState(() => {
+    const requested = params.get("date");
+    if (requested && /^\d{4}-\d{2}-\d{2}$/.test(requested)
+      && dayjs(requested).format("YYYY-MM-DD") === requested) return requested;
+    return new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date());
+  });
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       <h2 style={{ margin: 0 }}>Sắp xếp y lệnh</h2>

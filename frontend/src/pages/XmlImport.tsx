@@ -12,6 +12,7 @@ import {
 import { Alert, Button, Input, Progress, Radio, Steps, Table, Tag, Upload, message } from "antd";
 import type { TableColumnsType, UploadFile } from "antd";
 import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import apiClient from "../api/apiClient";
 
 import { readXmlPaymentDate, setImportPaymentDate } from "../utils/importPaymentDate";
@@ -143,6 +144,9 @@ export default function XmlImport() {
 
   const busy = analyzing || importing;
   const selectedFile = fileList[0];
+  const draftDate = selectedFile?.name.match(/^lich-du-kien-(\d{4}-\d{2}-\d{2})(?: \(\d+\))?\.xml$/i)?.[1];
+  const isDraftNotice = notice.startsWith("Đây là XML lịch dự kiến MedGuard.");
+  const draftPath = draftDate ? `/order-schedule?date=${draftDate}` : "/order-schedule";
   const imported = importStatus === "done";
   const hasError = importStatus === "error" || (!canImport && !imported);
   const groupLabel = treatmentGroup === "GENERAL" ? "KCB thông thường" : "Y học cổ truyền";
@@ -619,6 +623,7 @@ export default function XmlImport() {
           type="error"
           title="Không thể xử lý file"
           description={notice}
+          action={isDraftNotice ? <Link to={draftPath}>Mở Sắp xếp y lệnh</Link> : undefined}
         />
       )}
 

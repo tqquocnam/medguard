@@ -17,6 +17,10 @@ export function parseBhytXml(xmlText: string) {
 
   const root = outer?.GIAMDINHHS;
 
+  if (!root && outer?.MedGuardSchedule) {
+    throw new Error("Đây là XML lịch dự kiến MedGuard. Mở Sắp xếp y lệnh → Nhập XML dự kiến.");
+  }
+
   if (!root) {
     throw new Error("Không tìm thấy GIAMDINHHS");
   }
