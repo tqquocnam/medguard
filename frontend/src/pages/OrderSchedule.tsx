@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import {
-  Alert, Button, Card, DatePicker, Form, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Timeline,
+  Alert, Button, Card, DatePicker, Form, InputNumber, Modal, Popconfirm, Space, Table, Tag, Timeline,
 } from "antd";
-import { DownloadOutlined, PlusOutlined } from "@ant-design/icons";
+import { DownloadOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import apiClient from "../api/apiClient";
 
@@ -54,7 +54,6 @@ const originalTime = (value: string | null) => value && /^\d{12,14}$/.test(value
 
 function ScheduleDay({ date }: { date: string }) {
   const [form] = Form.useForm<FormValues>();
-  const entries = Form.useWatch("entries", form) as FormValues["entries"] | undefined;
   const [services, setServices] = useState<Service[]>([]);
   const [serviceStatus, setServiceStatus] = useState<"loading" | "ready" | "error">("loading");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -65,40 +64,38 @@ function ScheduleDay({ date }: { date: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiClient.get<Draft | null>(`/order-schedule/${date}`, { signal: controller.signal })
-      .then(({ data }) => {
-        if (controller.signal.aborted) return;
-        setDraft(data);
-        if (data) {
-          form.setFieldsValue({
-            examMinutes: data.settings.examMinutes,
-            defaultDuration: data.settings.defaultDuration,
-            entries: Object.entries(data.settings.durations).map(([code, range]) => ({ code, ...range })),
-          });
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError("Không tải được lịch dự kiến.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+    const url = `/order-schedule/${date}`;
+    void Promise.allSettled([
+      apiClient.get<Draft | null>(url, { signal: controller.signal }),
+      apiClient.get<Service[]>(`${url}/services`, { signal: controller.signal }),
+    ]).then(([draftResponse, serviceResponse]) => {
+      if (controller.signal.aborted) return;
+
+      const savedDraft = draftResponse.status === "fulfilled" ? draftResponse.value.data : null;
+      if (draftResponse.status === "rejected") setError("Không tải được lịch dự kiến.");
+      setDraft(savedDraft);
+
+      const saved = savedDraft?.settings;
+      const defaultDuration = saved?.defaultDuration ?? initial.defaultDuration;
+      const savedEntries = saved
+        ? Object.entries(saved.durations).map(([code, range]) => ({ code, ...range }))
+        : initial.entries;
+      const ranges = new Map(savedEntries.map(({ code, min, max }) => [code, { min, max }]));
+      const xmlServices = serviceResponse.status === "fulfilled" ? serviceResponse.value.data : [];
+      setServices(xmlServices);
+      setServiceStatus(serviceResponse.status === "fulfilled" ? "ready" : "error");
+
+      form.setFieldsValue({
+        examMinutes: saved?.examMinutes ?? initial.examMinutes,
+        defaultDuration,
+        entries: serviceResponse.status === "fulfilled"
+          ? xmlServices.map(({ code }) => ({ code, ...(ranges.get(code) ?? defaultDuration) }))
+          : savedEntries,
       });
+      setLoading(false);
+    });
     return () => controller.abort();
   }, [date, form]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    apiClient.get<Service[]>(`/order-schedule/${date}/services`, { signal: controller.signal })
-      .then(({ data }) => {
-        if (controller.signal.aborted) return;
-        setServices(data);
-        setServiceStatus("ready");
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setServiceStatus("error");
-      });
-    return () => controller.abort();
-  }, [date]);
 
   async function generate(values: FormValues) {
     const entries = values.entries ?? [];
@@ -147,10 +144,8 @@ function ScheduleDay({ date }: { date: string }) {
   const visits = draft?.visits ?? [];
   const scheduledCount = visits.filter((visit) => !visit.reason).length;
   const minuteRules = [{ required: true, type: "integer" as const, min: 1, max: 180 }];
-  const serviceOptions = services.map(({ code, name }) => ({
-    value: code,
-    label: name ? `${code} · ${name}` : code,
-  }));
+  const serviceNames = new Map(services.map(({ code, name }) => [code, name]));
+  const entries = Form.useWatch("entries", form) ?? initial.entries;
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       {error && <Alert type="error" showIcon title={error} />}
@@ -167,50 +162,31 @@ function ScheduleDay({ date }: { date: string }) {
               <InputNumber min={1} max={180} />
             </Form.Item>
           </Space>
+          {serviceStatus === "error" && <Alert type="warning" showIcon title="Không tải được danh sách dịch vụ XML3. Tải lại trang để thử lại." />}
+          {serviceStatus === "ready" && services.length === 0 && (
+            <Alert type="info" showIcon title="Không có dịch vụ cận lâm sàng trong XML3 của ngày này." />
+          )}
           <Form.List name="entries">
-            {(fields, { add, remove }) => (
-              <>
-                {serviceStatus === "error" && <Alert type="warning" showIcon title="Không tải được danh sách dịch vụ XML3. Tải lại trang để thử lại." />}
-                {fields.map(({ key, name }) => {
-                  const current = entries?.[name]?.code;
-                  const options = serviceOptions.map((option) => ({
-                    ...option,
-                    disabled: entries?.some((entry, index) => index !== name && entry?.code === option.value),
-                  }));
-                  if (current && !options.some((option) => option.value === current)) {
-                    options.unshift({ value: current, label: current, disabled: false });
-                  }
-                  return (
-                    <div key={key}>
-                      <Space wrap align="start">
-                        <Form.Item name={[name, "code"]} label="Mã dịch vụ" rules={[{ required: true, pattern: /^[\w.-]{1,64}$/ }]}>
-                          <Select
-                            showSearch={{ optionFilterProp: "label" }}
-                            loading={serviceStatus === "loading"}
-                            placeholder="Tìm mã hoặc tên trong XML3"
-                            notFoundContent={serviceStatus === "loading" ? "Đang tải dịch vụ" : "Không có dịch vụ phù hợp"}
-                            options={options}
-                            style={{ width: "min(340px, 65vw)" }}
-                          />
-                        </Form.Item>
-                        <Form.Item name={[name, "min"]} label="Từ (phút)" rules={minuteRules}>
-                          <InputNumber min={1} max={180} />
-                        </Form.Item>
-                        <Form.Item name={[name, "max"]} label="Đến (phút)" rules={minuteRules}>
-                          <InputNumber min={1} max={180} />
-                        </Form.Item>
-                        <Button type="link" danger onClick={() => remove(name)}>Xóa khoảng giờ</Button>
-                      </Space>
-                    </div>
-                  );
-                })}
-                <Button
-                  icon={<PlusOutlined />}
-                  disabled={!serviceOptions.some(({ value }) => !entries?.some((entry) => entry?.code === value))}
-                  onClick={() => add({ ...form.getFieldValue("defaultDuration") })}
-                >Thêm mã dịch vụ</Button>
-              </>
-            )}
+            {(fields) => fields.map(({ key, name }) => {
+              const code = entries[name]?.code;
+              const serviceName = serviceNames.get(code);
+              return (
+                <Space key={key} wrap align="center" style={{ display: "flex", rowGap: 0 }}>
+                  <Form.Item name={[name, "code"]} hidden rules={[{ required: true }]}>
+                    <input type="hidden" />
+                  </Form.Item>
+                  <span style={{ display: "inline-block", width: "min(380px, 65vw)" }}>
+                    {serviceName ? `${code} · ${serviceName}` : code}
+                  </span>
+                  <Form.Item name={[name, "min"]} label="Từ (phút)" rules={minuteRules}>
+                    <InputNumber min={1} max={180} />
+                  </Form.Item>
+                  <Form.Item name={[name, "max"]} label="Đến (phút)" rules={minuteRules}>
+                    <InputNumber min={1} max={180} />
+                  </Form.Item>
+                </Space>
+              );
+            })}
           </Form.List>
           <Space wrap style={{ marginTop: 16 }}>
             {draft
