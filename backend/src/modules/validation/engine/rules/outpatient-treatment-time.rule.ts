@@ -167,12 +167,12 @@ export const outpatientTreatmentTimeRule:
       xml1.MA_LOAI_KCB
     ).padStart(2, "0");
 
-    // Chỉ chạy cho điều trị ngoại trú.
-    if (maLoaiKcb !== "02") {
+    // Khám và điều trị ngoại trú đều đối chiếu DVKT với khoảng vào–ra.
+    if (maLoaiKcb !== "01" && maLoaiKcb !== "02") {
       return createResult(
         rule,
         "SKIP",
-        `Rule chỉ áp dụng cho điều trị ngoại trú (02). Hồ sơ hiện tại có mã ${maLoaiKcb || "trống"}.`,
+        `Rule chỉ áp dụng cho khám và điều trị ngoại trú (01, 02). Hồ sơ hiện tại có mã ${maLoaiKcb || "trống"}.`,
         { maLoaiKcb }
       );
     }
