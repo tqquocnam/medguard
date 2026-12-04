@@ -86,22 +86,36 @@ export function createAutomaticSchedule(
 ): ScheduledVisit[] {
   const count = (schedule: ScheduledVisit[]) => schedule.filter((visit) => !visit.reason).length;
   let best = createSchedule(visits, orders, shifts, settings, draw);
-  if (count(best) === visits.length) return best;
+  let bestOrder = visits;
+  let bestCount = count(best);
+  if (bestCount === visits.length) return best;
 
   const deadlineFirst = [...visits].sort((a, b) =>
     minutes(a.departure) - minutes(b.departure) || minutes(a.arrival) - minutes(b.arrival),
   );
-  // Compare complete schedules so bookings from separate attempts never mix.
-  // A compact attempt tries the shortest allowed duration when random durations
-  // would otherwise leave less capacity for visits with early departures.
   const compactDraw = (min: number, _max: number) => min;
-  for (const [orderedVisits, durationDraw] of [
-    [deadlineFirst, draw],
-    [deadlineFirst, compactDraw],
-  ] as const) {
+
+  // Only accept an improvement to the complete schedule. Each attempt
+  // reserves resources from scratch with the same deadlines and shifts.
+  function tryOrder(orderedVisits: Visit[], durationDraw = compactDraw) {
     const candidate = createSchedule(orderedVisits, orders, shifts, settings, durationDraw);
-    if (count(candidate) > count(best)) best = candidate;
-    if (count(best) === visits.length) break;
+    const candidateCount = count(candidate);
+    if (candidateCount <= bestCount) return;
+    best = candidate;
+    bestOrder = orderedVisits;
+    bestCount = candidateCount;
+  }
+
+  tryOrder(deadlineFirst, draw);
+  if (bestCount < visits.length) tryOrder(deadlineFirst);
+  if (bestCount < visits.length) tryOrder(visits);
+
+  const unresolved = new Set(best.filter(({ reason }) => reason).map(({ id }) => id));
+  const retryVisits = deadlineFirst.filter(({ id }) => unresolved.has(id)).slice(0, 6);
+  for (const visit of retryVisits) {
+    if (bestCount === visits.length) break;
+    if (!best.some((entry) => entry.id === visit.id && entry.reason)) continue;
+    tryOrder([visit, ...bestOrder.filter(({ id }) => id !== visit.id)]);
   }
 
   const byId = new Map(best.map((visit) => [visit.id, visit]));
