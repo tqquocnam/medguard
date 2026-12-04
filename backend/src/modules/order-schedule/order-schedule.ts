@@ -70,6 +70,10 @@ const separateLabCodes = new Set([
   "24.0187.1637", // Dengue IgM/IgG
 ]);
 
+export function isLabTurnaround(code: string): boolean {
+  return batchedLabCodes.has(code) || separateLabCodes.has(code);
+}
+
 const ECG_CODE = "21.0014.1778";
 
 const staffCode = (value: string) => value.replace(/\s+/g, "").toLowerCase();
@@ -259,7 +263,7 @@ export function createSchedule(
   for (const visit of fixedVisits) {
     for (const slot of visit.slots) {
       if (slot.start === slot.end || (slot.kind === "service"
-        && (batchedLabCodes.has(slot.code) || separateLabCodes.has(slot.code)))) continue;
+        && isLabTurnaround(slot.code))) continue;
       for (const code of staffCodes(slot.staff)) {
         const key = staffByCode.get(code);
         if (key) reserve(key, slot.start, slot.end);
@@ -395,7 +399,7 @@ export function createSchedule(
       for (const group of groups.values()) {
         for (const order of group) addIndication(order);
         const [first] = group;
-        if (!batchedLabCodes.has(first.code) && !separateLabCodes.has(first.code)) {
+        if (!isLabTurnaround(first.code)) {
           const { min, max } = durationFor(first);
           book(first, first.performer, draw(min, max + 1));
           continue;

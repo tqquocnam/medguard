@@ -4,6 +4,7 @@ import {
   Card,
   DatePicker,
   Input,
+  Modal,
   Pagination,
   Select,
   Space,
@@ -336,7 +337,15 @@ const statusTagStyle: CSSProperties = {
 // ======================================================
 
 export default function MedicalCases() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawScheduleDate = searchParams.get("scheduleDate");
+  const scheduleDate = rawScheduleDate && /^\d{4}-\d{2}-\d{2}$/.test(rawScheduleDate)
+    && dayjs(rawScheduleDate).format("YYYY-MM-DD") === rawScheduleDate ? rawScheduleDate : undefined;
+  const [draftCheck, setDraftCheck] = useState<{
+    total: number;
+    passed: number;
+    issues: { id: string; visitCode: string; messages: string[] }[];
+  } | null>(null);
   const [xmlDetailCase, setXmlDetailCase] = useState<MedicalCase | null>(null);
   // ====================================================
   // FIX TRANG - CHỈ TABLE ĐƯỢC SCROLL
@@ -419,7 +428,7 @@ export default function MedicalCases() {
 
   const [importPaymentDate] = useState(() => getImportPaymentDate());
 
-  const [paymentDate, setPaymentDate] = useState<string | undefined>(importPaymentDate);
+  const [paymentDate, setPaymentDate] = useState<string | undefined>(scheduleDate ?? importPaymentDate);
   const [clearingPaymentDate, setClearingPaymentDate] = useState(false);
 
   const clearPaymentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -569,6 +578,15 @@ export default function MedicalCases() {
   });
 
   useEffect(() => {
+    if (scheduleDate) {
+      const date = dayjs(scheduleDate);
+      setYear(date.year());
+      setMonth(date.month() + 1);
+      setPaymentDate(scheduleDate);
+      setPage(1);
+      return;
+    }
+
     const yearParam = Number(searchParams.get("year"));
     const monthParam = Number(searchParams.get("month"));
 
@@ -591,7 +609,7 @@ export default function MedicalCases() {
 
     setPaymentDate(matchesImportDate ? importPaymentDate : undefined);
     setPage(1);
-  }, [searchParams, importPaymentDate]);
+  }, [searchParams, importPaymentDate, scheduleDate]);
 
   // ====================================================
   // GRAPHQL WHERE
@@ -721,6 +739,20 @@ export default function MedicalCases() {
 
   async function handleRunChecks() {
     try {
+      if (scheduleDate) {
+        if (!paymentDate) {
+          message.warning("Chọn ngày thanh toán của lịch dự kiến cần kiểm tra.");
+          return;
+        }
+
+        setChecking(true);
+        const response = await apiFetch(`/order-schedule/${paymentDate}/check`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.message || "Không kiểm tra được lịch dự kiến.");
+        setDraftCheck(data);
+        return;
+      }
+
       if (!year) {
         message.warning("Vui lòng chọn năm cần kiểm tra.");
 
@@ -1596,6 +1628,13 @@ export default function MedicalCases() {
           </div>
 
           <div className="medguard-filter-buttons">
+            {!scheduleDate && paymentDate && (
+              <Button onClick={() => setSearchParams((params) => {
+                const next = new URLSearchParams(params);
+                next.set("scheduleDate", paymentDate);
+                return next;
+              })}>Dùng lịch dự kiến</Button>
+            )}
             <Button
               size="large"
               icon={<ReloadOutlined />}
@@ -1631,6 +1670,49 @@ export default function MedicalCases() {
             </Button>
           </div>
         </div>
+
+        {scheduleDate && (
+          <Alert
+            type="info"
+            showIcon
+            title="Nguồn kiểm tra: Lịch dự kiến theo ngày thanh toán"
+            action={<Button size="small" onClick={() => setSearchParams((params) => {
+              const next = new URLSearchParams(params);
+              next.delete("scheduleDate");
+              return next;
+            })}>Chuyển sang hồ sơ gốc</Button>}
+          />
+        )}
+
+        <Modal
+          title="Kết quả kiểm tra lịch dự kiến"
+          open={!!draftCheck}
+          onCancel={() => setDraftCheck(null)}
+          footer={<Button onClick={() => setDraftCheck(null)}>Đóng</Button>}
+          width={760}
+        >
+          {draftCheck && (
+            <Space orientation="vertical" style={{ width: "100%" }}>
+              <Alert
+                showIcon
+                type={draftCheck.issues.length ? "warning" : "success"}
+                title={`Đạt ${draftCheck.passed}/${draftCheck.total} lượt · ${draftCheck.issues.length} lượt cần xem lại`}
+              />
+              <Table
+                size="small"
+                rowKey="id"
+                dataSource={draftCheck.issues}
+                pagination={{ pageSize: 10 }}
+                locale={{ emptyText: "Không phát hiện lỗi thời gian trong lịch dự kiến." }}
+                columns={[
+                  { title: "Mã lượt", dataIndex: "visitCode", width: 210 },
+                  { title: "Nội dung", dataIndex: "messages", render: (messages: string[]) =>
+                    messages.map((item) => <div key={item}>{item}</div>) },
+                ]}
+              />
+            </Space>
+          )}
+        </Modal>
 
         {/* THÔNG TIN BỘ LỌC */}
         {examDoctorCode && (

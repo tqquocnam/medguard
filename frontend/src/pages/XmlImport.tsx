@@ -665,7 +665,7 @@ export default function XmlImport() {
           type={imported ? "success" : "info"}
           title={imported ? "Đã nhập lịch dự kiến" : "XML lịch dự kiến đã sẵn sàng"}
           description={`Ngày thanh toán ${schedule.date.split("-").reverse().join("/")} · ${schedule.visits} lượt khám`}
-          action={imported ? <Link to={`/order-schedule?date=${schedule.date}`}>Xem lịch đã nhập</Link> : undefined}
+          action={imported ? <Link to={`/medical-cases?scheduleDate=${schedule.date}`}>Kiểm tra trong Danh sách hồ sơ</Link> : undefined}
         />
       )}
 

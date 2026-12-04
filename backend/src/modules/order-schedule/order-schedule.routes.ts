@@ -7,6 +7,7 @@ import {
   type Settings, type Shift, type Visit,
 } from "./order-schedule.js";
 
+import { checkDraftSchedule } from "./order-schedule-check.js";
 import { readScheduleXml, writeScheduleXml } from "./order-schedule-xml.js";
 import { automaticSettings } from "./order-schedule-presets.js";
 
@@ -292,6 +293,15 @@ router.post(["/:date/xml", "/:date/xml/preview"], async (req, res) => {
     return;
   }
   res.json(draft);
+});
+
+router.get("/:date/check", async (_req, res) => {
+  const draft = await getDraft(requireBranch(), res.locals.paymentDate);
+  if (!draft) {
+    res.status(404).json({ message: "Ngày này chưa có lịch dự kiến để kiểm tra." });
+    return;
+  }
+  res.json(checkDraftSchedule(draft.visits));
 });
 
 router.get("/:date/excel", async (req, res) => {
