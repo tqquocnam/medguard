@@ -186,8 +186,11 @@ export function createSchedule(
       const staffKeys = assignedStaff(order, staff);
       const schedules = staffKeys.map((key) => availability.get(key!)!);
       const machine = order.kind === "service" ? order.machine : "";
-      const keys = new Set(staffKeys as string[]);
-      if (machine) keys.add("machine:" + machine.toLowerCase());
+      const machineKey = machine ? "machine:" + machine.toLowerCase() : null;
+      const keys = machineKey ? [...staffKeys, machineKey] : staffKeys;
+      const isOnShift = (minute: number) => schedules.every((schedule) => schedule[minute] === 1);
+      const isFree = (key: string, minute: number) => !busy.get(key)?.[minute]
+        && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
 
       for (let start = cursor; start + length <= deadline; start++) {
         const end = start + length;
@@ -195,12 +198,10 @@ export function createSchedule(
         // of a working interval, including when the visit ends there.
         let free = length > 0 || (
           schedules.every((schedule) => schedule[start] === 1 || schedule[start - 1] === 1)
-          && [...keys].every((key) => !busy.get(key)?.[start])
+          && keys.every((key) => !busy.get(key)?.[start])
         );
         for (let minute = start; minute < end && free; minute++) {
-          free = schedules.every((schedule) => schedule[minute] === 1)
-            && [...keys].every((key) => !busy.get(key)?.[minute]
-              && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key)));
+          free = isOnShift(minute) && keys.every((key) => isFree(key, minute));
         }
         if (!free) continue;
         if (length > 0) {
@@ -211,7 +212,33 @@ export function createSchedule(
         cursor = end;
         return slot;
       }
-      throw new Error(`Không còn khung giờ cho ${order.name} trước giờ ra`);
+      function longestRun(canUse: (minute: number) => boolean) {
+        let longest = 0;
+        let consecutive = 0;
+        for (let minute = cursor; minute < deadline; minute++) {
+          consecutive = canUse(minute) ? consecutive + 1 : 0;
+          longest = Math.max(longest, consecutive);
+        }
+        return longest;
+      }
+
+      const window = `${minuteLabel(cursor)}–${minuteLabel(deadline)}`;
+      if (length === 0) {
+        throw new Error(`Không còn mốc ghi ${order.name} trong ${window} (nhân viên ${staff})`);
+      }
+
+      const shiftRun = longestRun(isOnShift);
+      const staffRun = longestRun((minute) =>
+        isOnShift(minute) && staffKeys.every((key) => isFree(key, minute)),
+      );
+      const jointRun = machineKey
+        ? longestRun((minute) => isOnShift(minute) && keys.every((key) => isFree(key, minute)))
+        : staffRun;
+      throw new Error(
+        `${order.name} cần ${length} phút liên tục trong ${window}. `
+        + `Ca trực ${shiftRun} phút, nhân viên ${staff} trống ${staffRun} phút`
+        + (machine ? `, trống đồng thời với máy ${machine} ${jointRun} phút.` : "."),
+      );
     }
 
     try {
