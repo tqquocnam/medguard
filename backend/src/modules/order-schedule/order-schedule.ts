@@ -45,7 +45,21 @@ export type Shift = { staffId: string; codes: string[]; start: string; end: stri
 export const minuteLabel = (minute: number) =>
   [Math.floor(minute / 60), minute % 60].map((value) => String(value).padStart(2, "0")).join(":");
 
-const batchedLabCodes = new Set(["23.0019.1493", "23.0020.1493", "23.0075.1494", "23.0084.1506"]);
+const batchedLabCodes = new Set([
+  "22.0120.1370", // Tổng phân tích tế bào máu ngoại vi
+  "23.0003.1494", // Acid uric
+  "23.0019.1493", // ALT
+  "23.0020.1493", // AST
+  "23.0041.1506", // Cholesterol toàn phần
+  "23.0051.1494", // Creatinin
+  "23.0058.1487", // Điện giải đồ
+  "23.0075.1494", // Glucose
+  "23.0077.1518", // GGT
+  "23.0083.1523", // HbA1c
+  "23.0084.1506", // HDL-C
+  "23.0158.1506", // Triglycerid
+  "23.0166.1494", // Urê máu
+]);
 
 const staffCode = (value: string) => value.replace(/\s+/g, "").toLowerCase();
 
