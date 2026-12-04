@@ -131,6 +131,14 @@ export function createAutomaticSchedule(
       const moved = new Set(preferred);
       tryOrder(prioritized, compactDraw, [...preferred, ...bestOrders.filter((order) => !moved.has(order))]);
     }
+    if (bestCount < visits.length && ecgOrders.length && echoOrders.length) {
+      // An ECG near discharge can fit only when the other procedures
+      // and sample collection are placed before it.
+      const moved = new Set([...echoOrders, ...ecgOrders]);
+      tryOrder(prioritized, compactDraw, [
+        ...echoOrders, ...bestOrders.filter((order) => !moved.has(order)), ...ecgOrders,
+      ]);
+    }
     if (bestCount < visits.length) tryOrder(prioritized);
   }
 
@@ -223,6 +231,12 @@ export function createSchedule(
       }
 
       const window = `${minuteLabel(cursor)}–${minuteLabel(deadline)}`;
+      if (length > 0 && cursor >= deadline) {
+        throw new Error(
+          `${order.name} cần ${length} phút. Bước trước kết thúc lúc ${minuteLabel(cursor)}, `
+          + `không còn thời gian trước giờ ra ${minuteLabel(deadline)}.`,
+        );
+      }
       if (length === 0) {
         throw new Error(`Không còn mốc ghi ${order.name} trong ${window} (nhân viên ${staff})`);
       }
