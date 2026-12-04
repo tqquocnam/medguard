@@ -158,23 +158,41 @@ export function createAutomaticSchedule(
     });
 
     // Keep the rest of the accepted plan fixed while testing a local move.
-    for (const blocker of blockers.slice(0, 10)) {
-      const fixed = best.filter((entry) => !entry.reason && entry.id !== blocker.id);
+    function tryLocalMove(displaced: ScheduledVisit[]) {
+      const displacedIds = new Set(displaced.map(({ id }) => id));
+      const fixed = best.filter((entry) => !entry.reason && !displacedIds.has(entry.id));
       const ordersToTry = [bestOrders];
       if (ecgOrders.length && echoOrders.length) {
         ordersToTry.push(ecgLastOrders(false), ecgLastOrders(true));
       }
+
+      const byDeadline = [...displaced].sort((a, b) => minutes(a.departure) - minutes(b.departure));
       for (const candidateOrders of ordersToTry) {
-        const moved = createSchedule([visit, blocker], candidateOrders, shifts, settings, compactDraw, fixed);
+        const moved = createSchedule([visit, ...byDeadline], candidateOrders, shifts, settings, compactDraw, fixed);
         if (moved.some(({ reason }) => reason)) continue;
         const replacements = new Map(moved.map((entry) => [entry.id, entry]));
         best = best.map((entry) => replacements.get(entry.id) ?? entry);
         bestOrders = candidateOrders;
         bestCount++;
-        break;
+        return true;
       }
-      if (!best.some((entry) => entry.id === visit.id && entry.reason)) break;
+      return false;
     }
+
+    if (blockers.slice(0, 10).some((blocker) => tryLocalMove([blocker]))) continue;
+    if (unresolved.size > 3) continue;
+
+    // With only a few visits remaining, also try moving two neighboring
+    // bookings to open a longer gap without rebuilding the day's plan.
+    const firstExam = (entry: ScheduledVisit) => entry.slots.find((slot) =>
+      slot.kind === "exam" && staffCodes(slot.staff).some((code) => doctors.has(code)),
+    )?.start ?? deadline;
+    const chronological = [...blockers].sort((a, b) => firstExam(a) - firstExam(b));
+    const pairs: ScheduledVisit[][] = chronological.slice(0, 12).flatMap((entry, index) =>
+      chronological.slice(index + 1, index + 3).map((next) => [entry, next]),
+    );
+    pairs.some(tryLocalMove);
+
   }
 
   const byId = new Map(best.map((visit) => [visit.id, visit]));
