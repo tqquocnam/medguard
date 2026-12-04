@@ -3,7 +3,7 @@ import ExcelJS from "exceljs";
 import { requireBranch } from "../../config/branch-context.js";
 import { db } from "../../config/database.js";
 import {
-  createSchedule, minuteLabel, type Duration, type Order, type ScheduledVisit,
+  createAutomaticSchedule, createSchedule, minuteLabel, type Duration, type Order, type ScheduledVisit,
   type Settings, type Shift, type Visit,
 } from "./order-schedule.js";
 
@@ -112,7 +112,8 @@ router.post("/:date", async (req, res) => {
 
     const scheduled: ScheduledVisit[] = [];
     for (const day of new Set(visits.rows.map((visit) => visit.workDate))) {
-      scheduled.push(...createSchedule(
+      const schedule = auto ? createAutomaticSchedule : createSchedule;
+      scheduled.push(...schedule(
         visits.rows.filter((visit) => visit.workDate === day),
         orders.rows,
         shifts.rows.filter((shift) => shift.workDate === day),

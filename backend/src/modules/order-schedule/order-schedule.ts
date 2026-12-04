@@ -68,12 +68,43 @@ function minutes(value: string) {
   return hour * 60 + minute;
 }
 
+export function createAutomaticSchedule(
+  visits: Visit[],
+  orders: Order[],
+  shifts: Shift[],
+  settings: Settings,
+  draw: (min: number, max: number) => number = randomInt,
+): ScheduledVisit[] {
+  const count = (schedule: ScheduledVisit[]) => schedule.filter((visit) => !visit.reason).length;
+  let best = createSchedule(visits, orders, shifts, settings, draw);
+  if (count(best) === visits.length) return best;
+
+  const deadlineFirst = [...visits].sort((a, b) =>
+    minutes(a.departure) - minutes(b.departure) || minutes(a.arrival) - minutes(b.arrival),
+  );
+  // Compare complete schedules so bookings from separate attempts never mix.
+  // A compact attempt tries the shortest allowed duration when random durations
+  // would otherwise leave less capacity for visits with early departures.
+  const compactDraw = (min: number, _max: number) => min;
+  for (const [orderedVisits, durationDraw] of [
+    [deadlineFirst, draw],
+    [deadlineFirst, compactDraw],
+  ] as const) {
+    const candidate = createSchedule(orderedVisits, orders, shifts, settings, durationDraw);
+    if (count(candidate) > count(best)) best = candidate;
+    if (count(best) === visits.length) break;
+  }
+
+  const byId = new Map(best.map((visit) => [visit.id, visit]));
+  return visits.map((visit) => byId.get(visit.id)!);
+}
+
 export function createSchedule(
   visits: Visit[],
   orders: Order[],
   shifts: Shift[],
   settings: Settings,
-  draw = randomInt,
+  draw: (min: number, max: number) => number = randomInt,
 ): ScheduledVisit[] {
   const ordersByVisit = new Map<string, Order[]>();
   for (const order of orders) {
