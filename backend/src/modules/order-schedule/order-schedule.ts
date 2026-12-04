@@ -70,6 +70,8 @@ const separateLabCodes = new Set([
   "24.0187.1637", // Dengue IgM/IgG
 ]);
 
+const ECG_CODE = "21.0014.1778";
+
 const staffCode = (value: string) => value.replace(/\s+/g, "").toLowerCase();
 
 function minutes(value: string) {
@@ -88,6 +90,7 @@ export function createAutomaticSchedule(
   let best = createSchedule(visits, orders, shifts, settings, draw);
   let bestOrder = visits;
   let bestCount = count(best);
+  let bestOrders = orders;
   if (bestCount === visits.length) return best;
 
   const deadlineFirst = [...visits].sort((a, b) =>
@@ -97,12 +100,13 @@ export function createAutomaticSchedule(
 
   // Only accept an improvement to the complete schedule. Each attempt
   // reserves resources from scratch with the same deadlines and shifts.
-  function tryOrder(orderedVisits: Visit[], durationDraw = compactDraw) {
-    const candidate = createSchedule(orderedVisits, orders, shifts, settings, durationDraw);
+  function tryOrder(orderedVisits: Visit[], durationDraw = compactDraw, candidateOrders = bestOrders) {
+    const candidate = createSchedule(orderedVisits, candidateOrders, shifts, settings, durationDraw);
     const candidateCount = count(candidate);
     if (candidateCount <= bestCount) return;
     best = candidate;
     bestOrder = orderedVisits;
+    bestOrders = candidateOrders;
     bestCount = candidateCount;
   }
 
@@ -115,7 +119,16 @@ export function createAutomaticSchedule(
   for (const visit of retryVisits) {
     if (bestCount === visits.length) break;
     if (!best.some((entry) => entry.id === visit.id && entry.reason)) continue;
-    tryOrder([visit, ...bestOrder.filter(({ id }) => id !== visit.id)]);
+    const prioritized = [visit, ...bestOrder.filter(({ id }) => id !== visit.id)];
+    const visitOrders = orders.filter(({ visitId }) => visitId === visit.id);
+    if (visitOrders.some(({ kind, code }) => kind === "service" && code === ECG_CODE)) {
+      const ecgFirst = [
+        ...visitOrders.filter(({ kind, code }) => kind === "service" && code === ECG_CODE),
+        ...bestOrders.filter(({ visitId, kind, code }) => visitId !== visit.id || kind !== "service" || code !== ECG_CODE),
+      ];
+      tryOrder(prioritized, compactDraw, ecgFirst);
+    }
+    if (bestCount < visits.length) tryOrder(prioritized);
   }
 
   const byId = new Map(best.map((visit) => [visit.id, visit]));
@@ -220,9 +233,14 @@ export function createSchedule(
         slots.push({ ...order, kind: "indication", staff: exam.staff, machine: "", start: exam.start, end: exam.start });
       }
 
-      const durationFor = (order: Order) => Object.hasOwn(settings.durations, order.code)
-        ? settings.durations[order.code]
-        : settings.defaultDuration;
+      function durationFor(order: Order) {
+        const range = Object.hasOwn(settings.durations, order.code)
+          ? settings.durations[order.code]
+          : settings.defaultDuration;
+        return order.code === ECG_CODE
+          ? { min: Math.max(15, range.min), max: Math.max(15, range.max) }
+          : range;
+      }
       const groups = new Map<string, Order[]>();
       for (const [index, order] of items.entries()) {
         if (order.kind !== "service") continue;
