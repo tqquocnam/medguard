@@ -7,7 +7,15 @@ import {
   type Settings, type Shift, type Visit,
 } from "./order-schedule.js";
 
-type Draft = { generatedAt: string; settings: Settings; visits: ScheduledVisit[] };
+import { automaticSettings } from "./order-schedule-presets.js";
+
+type Draft = {
+  generatedAt: string;
+  settings: Settings;
+  visits: ScheduledVisit[];
+  mode?: "auto" | "manual";
+  manualSettings?: Settings;
+};
 
 const labels = {
   exam: "Công khám",
@@ -50,7 +58,8 @@ router.use("/:date", (req, res, next) => {
 });
 
 router.post("/:date", async (req, res) => {
-  const settings = req.body;
+  const auto = req.body?.mode === "auto";
+  const settings = auto ? automaticSettings() : req.body;
   if (!isSettings(settings)) {
     res.status(400).json({ message: "Kiểm tra mã dịch vụ và thời lượng từ 1 đến 180 phút." });
     return;
@@ -110,7 +119,17 @@ router.post("/:date", async (req, res) => {
         settings,
       ));
     }
-    const draft: Draft = { generatedAt: new Date().toISOString(), settings, visits: scheduled };
+    const draft: Draft = {
+      generatedAt: new Date().toISOString(), settings, visits: scheduled, mode: auto ? "auto" : "manual",
+    };
+    if (auto) {
+      const existing = await client.query<{ draft: Draft }>(
+        "SELECT draft FROM core.order_schedule_drafts WHERE branch_id = $1 AND payment_date = $2",
+        [branchId, date],
+      );
+      const previous = existing.rows[0]?.draft;
+      draft.manualSettings = previous?.mode === "auto" ? previous.manualSettings : previous?.settings;
+    }
     await client.query(
       `INSERT INTO core.order_schedule_drafts (branch_id, payment_date, draft)
        VALUES ($1, $2, $3)

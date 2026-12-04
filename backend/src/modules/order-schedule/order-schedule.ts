@@ -45,7 +45,7 @@ export type Shift = { staffId: string; codes: string[]; start: string; end: stri
 export const minuteLabel = (minute: number) =>
   [Math.floor(minute / 60), minute % 60].map((value) => String(value).padStart(2, "0")).join(":");
 
-const batchedLabCodes = new Set([
+export const batchedLabCodes = new Set([
   "22.0120.1370", // Tổng phân tích tế bào máu ngoại vi
   "23.0003.1494", // Acid uric
   "23.0019.1493", // ALT
@@ -183,8 +183,12 @@ export function createSchedule(
         }
 
         // Assign the tightest upper bounds first, keeping each result minute distinct.
-        const sorted = group.map((order) => ({ order, ...durationFor(order) }))
-          .sort((a, b) => a.max - b.max);
+        const sorted = group.map((order) => ({ order, ...durationFor(order) }));
+        for (let i = sorted.length - 1; i > 0; i--) {
+          const j = draw(0, i + 1);
+          [sorted[i], sorted[j]] = [sorted[j], sorted[i]];
+        }
+        sorted.sort((a, b) => a.max - b.max);
         const earliest = new Map<Order, number>();
         const used = new Set<number>();
         for (const { order, min, max } of sorted) {

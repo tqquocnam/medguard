@@ -33,7 +33,13 @@ type Visit = {
   reason?: string;
 };
 type Service = { code: string; name: string | null };
-type Draft = { generatedAt: string; visits: Visit[]; settings: Settings };
+type Draft = {
+  generatedAt: string;
+  visits: Visit[];
+  settings: Settings;
+  mode?: "auto" | "manual";
+  manualSettings?: Settings;
+};
 
 const labels = {
   exam: "Công khám",
@@ -78,7 +84,7 @@ function ScheduleDay({ date }: { date: string }) {
       if (draftResponse.status === "rejected") setError("Không tải được lịch dự kiến.");
       setDraft(savedDraft);
 
-      const saved = savedDraft?.settings;
+      const saved = savedDraft?.mode === "auto" ? savedDraft.manualSettings : savedDraft?.settings;
       const defaultDuration = saved?.defaultDuration ?? initial.defaultDuration;
       const savedEntries = saved
         ? Object.entries(saved.durations).map(([code, range]) => ({ code, ...range }))
@@ -128,12 +134,14 @@ function ScheduleDay({ date }: { date: string }) {
       return;
     }
 
+    await saveSchedule({ examMinutes: values.examMinutes, defaultDuration: values.defaultDuration, durations });
+  }
+
+  async function saveSchedule(settings: Settings | { mode: "auto" }) {
     setLoading(true);
     setError("");
     try {
-      const { data } = await apiClient.post<Draft>(`/order-schedule/${date}`, {
-        examMinutes: values.examMinutes, defaultDuration: values.defaultDuration, durations,
-      });
+      const { data } = await apiClient.post<Draft>(`/order-schedule/${date}`, settings);
       setDraft(data);
     } catch (failure) {
       const detail = failure as { response?: { data?: { message?: string } } };
@@ -176,57 +184,65 @@ function ScheduleDay({ date }: { date: string }) {
           type="warning"
           showIcon
           title={serviceError || "Không tải được dịch vụ XML3 từ backend."}
-          description={draft ? "Anh vẫn có thể xếp lại lịch bằng cấu hình đã lưu." : undefined}
+          description="Anh vẫn có thể thử xếp tự động. Backend sẽ đọc các y lệnh của ngày đã chọn khi xếp."
           action={<Button size="small" onClick={retryLoad}>Tải lại</Button>}
         />
       )}
-      <Card size="small" title="Thời lượng dự kiến">
-        <Form form={form} layout="vertical" initialValues={initial} onFinish={generate} disabled={loading}>
-          <Space wrap align="start">
-            <Form.Item name="examMinutes" label="Công khám (phút)" rules={minuteRules}>
-              <InputNumber min={1} max={180} />
-            </Form.Item>
-            <Form.Item name={["defaultDuration", "min"]} label="CLS mặc định, từ (phút)" rules={minuteRules}>
-              <InputNumber min={1} max={180} />
-            </Form.Item>
-            <Form.Item name={["defaultDuration", "max"]} label="CLS mặc định, đến (phút)" rules={minuteRules}>
-              <InputNumber min={1} max={180} />
-            </Form.Item>
-          </Space>
-          {serviceStatus === "ready" && services.length === 0 && (
-            <Alert type="info" showIcon title="Không có dịch vụ cận lâm sàng trong XML3 của ngày này." />
-          )}
-          <Form.List name="entries">
-            {(fields) => fields.map(({ key, name }) => {
-              const code = entries[name]?.code;
-              const serviceName = serviceNames.get(code);
-              return (
-                <Space key={key} wrap align="center" style={{ display: "flex", rowGap: 0 }}>
-                  <Form.Item name={[name, "code"]} hidden rules={[{ required: true }]}>
-                    <input type="hidden" />
-                  </Form.Item>
-                  <span style={{ display: "inline-block", width: "min(380px, 65vw)" }}>
-                    {serviceName ? `${code} · ${serviceName}` : code}
-                  </span>
-                  <Form.Item name={[name, "min"]} label="Từ (phút)" rules={minuteRules}>
-                    <InputNumber min={1} max={180} />
-                  </Form.Item>
-                  <Form.Item name={[name, "max"]} label="Đến (phút)" rules={minuteRules}>
-                    <InputNumber min={1} max={180} />
-                  </Form.Item>
-                </Space>
-              );
-            })}
-          </Form.List>
-          <Space wrap style={{ marginTop: 16 }}>
+      <Card size="small" title="Xếp lịch dự kiến">
+        <Space wrap>
+          {draft
+            ? <Popconfirm title="Xếp lại lịch tự động cho ngày này?" onConfirm={() => saveSchedule({ mode: "auto" })} okText="Xếp lại" cancelText="Hủy">
+                <Button type="primary" loading={loading}>Xếp lại tự động</Button>
+              </Popconfirm>
+            : <Button type="primary" loading={loading} onClick={() => saveSchedule({ mode: "auto" })}>Xếp lịch tự động</Button>}
+          <Button icon={<DownloadOutlined />} loading={exporting} disabled={!draft} onClick={exportExcel}>Xuất Excel dự kiến</Button>
+        </Space>
+        <details style={{ marginTop: 16 }}>
+          <summary style={{ cursor: "pointer" }}>Tùy chỉnh thời lượng</summary>
+          <Form form={form} layout="vertical" initialValues={initial} onFinish={generate} disabled={loading}>
+            <Space wrap align="start">
+              <Form.Item name="examMinutes" label="Công khám (phút)" rules={minuteRules}>
+                <InputNumber min={1} max={180} />
+              </Form.Item>
+              <Form.Item name={["defaultDuration", "min"]} label="CLS mặc định, từ (phút)" rules={minuteRules}>
+                <InputNumber min={1} max={180} />
+              </Form.Item>
+              <Form.Item name={["defaultDuration", "max"]} label="CLS mặc định, đến (phút)" rules={minuteRules}>
+                <InputNumber min={1} max={180} />
+              </Form.Item>
+            </Space>
+            {serviceStatus === "ready" && services.length === 0 && (
+              <Alert type="info" showIcon title="Không có dịch vụ cận lâm sàng trong XML3 của ngày này." />
+            )}
+            <Form.List name="entries">
+              {(fields) => fields.map(({ key, name }) => {
+                const code = entries[name]?.code;
+                const serviceName = serviceNames.get(code);
+                return (
+                  <Space key={key} wrap align="center" style={{ display: "flex", rowGap: 0 }}>
+                    <Form.Item name={[name, "code"]} hidden rules={[{ required: true }]}>
+                      <input type="hidden" />
+                    </Form.Item>
+                    <span style={{ display: "inline-block", width: "min(380px, 65vw)" }}>
+                      {serviceName ? `${code} · ${serviceName}` : code}
+                    </span>
+                    <Form.Item name={[name, "min"]} label="Từ (phút)" rules={minuteRules}>
+                      <InputNumber min={1} max={180} />
+                    </Form.Item>
+                    <Form.Item name={[name, "max"]} label="Đến (phút)" rules={minuteRules}>
+                      <InputNumber min={1} max={180} />
+                    </Form.Item>
+                  </Space>
+                );
+              })}
+            </Form.List>
             {draft
-              ? <Popconfirm title="Tạo lại lịch dự kiến cho ngày này?" description="Lịch dự kiến đã lưu của chi nhánh sẽ được thay thế." onConfirm={form.submit} okText="Xếp lại" cancelText="Hủy">
-                  <Button type="primary" loading={loading}>Xếp lại lịch</Button>
+              ? <Popconfirm title="Xếp lại lịch bằng thời lượng tùy chỉnh?" onConfirm={form.submit} okText="Xếp lại" cancelText="Hủy">
+                  <Button loading={loading}>Xếp lịch theo tùy chỉnh</Button>
                 </Popconfirm>
-              : <Button type="primary" loading={loading} disabled={serviceStatus !== "ready"} onClick={form.submit}>Tạo lịch dự kiến</Button>}
-            <Button icon={<DownloadOutlined />} loading={exporting} disabled={!draft} onClick={exportExcel}>Xuất Excel dự kiến</Button>
-          </Space>
-        </Form>
+              : <Button loading={loading} disabled={serviceStatus !== "ready"} onClick={form.submit}>Xếp lịch theo tùy chỉnh</Button>}
+          </Form>
+        </details>
       </Card>
       <Card size="small" title={draft ? `Đã xếp ${scheduledCount}/${visits.length} lượt · ${visits.length - scheduledCount} chưa xếp` : "Danh sách lượt khám"}>
         <Table<Visit>
