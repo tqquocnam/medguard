@@ -45,6 +45,8 @@ export type Shift = { staffId: string; codes: string[]; start: string; end: stri
 export const minuteLabel = (minute: number) =>
   [Math.floor(minute / 60), minute % 60].map((value) => String(value).padStart(2, "0")).join(":");
 
+const batchedLabCodes = new Set(["23.0019.1493", "23.0020.1493", "23.0075.1494", "23.0084.1506"]);
+
 const staffCode = (value: string) => value.replace(/\s+/g, "").toLowerCase();
 
 function minutes(value: string) {
@@ -85,7 +87,7 @@ export function createSchedule(
     const deadline = minutes(visit.departure);
     let cursor = minutes(visit.arrival) + 1;
 
-    function book(order: Order, staff: string, length: number) {
+    function book(order: Order, staff: string, length: number, machines = [order.machine]) {
       const actors = [...new Set(staff.split(/[;|,]+/).map(staffCode).filter(Boolean))];
       const staffKeys = actors.map((actor) => staffByCode.get(actor));
       if (!actors.length || staffKeys.some((key) => !key)) {
@@ -94,7 +96,9 @@ export function createSchedule(
       const schedules = staffKeys.map((key) => availability.get(key!)!);
       const machine = order.kind === "service" ? order.machine : "";
       const keys = new Set(staffKeys as string[]);
-      if (machine) keys.add("machine:" + machine.toLowerCase());
+      if (order.kind === "service") {
+        for (const code of machines.filter(Boolean)) keys.add("machine:" + code.toLowerCase());
+      }
 
       for (let start = cursor; start + length <= deadline; start++) {
         const end = start + length;
@@ -130,7 +134,7 @@ export function createSchedule(
         return slot;
       });
 
-      for (const order of items.filter((item) => item.kind === "service")) {
+      function addIndication(order: Order) {
         // Use the most recent original exam of the ordering doctor when possible.
         const matching = examSlots.filter((exam) =>
           staffCode(exam.staff) === staffCode(order.doctor),
@@ -139,11 +143,67 @@ export function createSchedule(
         const exam = matching.slice().reverse().find((entry) =>
           entry.originalOrder && order.originalOrder && entry.originalOrder <= order.originalOrder,
         ) ?? matching[0];
-        const { min, max } = Object.hasOwn(settings.durations, order.code)
-          ? settings.durations[order.code]
-          : settings.defaultDuration;
         slots.push({ ...order, kind: "indication", staff: exam.staff, machine: "", start: exam.start, end: exam.start });
-        book(order, order.performer, draw(min, max + 1));
+      }
+
+      const durationFor = (order: Order) => Object.hasOwn(settings.durations, order.code)
+        ? settings.durations[order.code]
+        : settings.defaultDuration;
+      const groups = new Map<string, Order[]>();
+      for (const [index, order] of items.entries()) {
+        if (order.kind !== "service") continue;
+        const performer = staffCode(order.performer);
+        const key = batchedLabCodes.has(order.code) && performer ? `lab:${performer}` : `service:${index}`;
+        const group = groups.get(key) ?? [];
+        group.push(order);
+        groups.set(key, group);
+      }
+
+      for (const group of groups.values()) {
+        for (const order of group) addIndication(order);
+        const [first] = group;
+        if (group.length === 1) {
+          const { min, max } = durationFor(first);
+          book(first, first.performer, draw(min, max + 1));
+          continue;
+        }
+
+        // Assign the tightest upper bounds first, keeping each result minute distinct.
+        const sorted = group.map((order) => ({ order, ...durationFor(order) }))
+          .sort((a, b) => a.max - b.max);
+        const earliest = new Map<Order, number>();
+        const used = new Set<number>();
+        for (const { order, min, max } of sorted) {
+          let length = min;
+          while (used.has(length)) length++;
+          if (length > max) throw new Error("Không đủ phút trả kết quả khác nhau cho nhóm xét nghiệm máu");
+          earliest.set(order, length);
+          used.add(length);
+        }
+
+        const limit = Math.max(...used);
+        const latest = Math.min(deadline - cursor, Math.max(...sorted.map(({ max }) => max)));
+        const duration = latest >= limit ? draw(limit, latest + 1) : limit;
+        const resultMinutes = new Map(earliest);
+        used.clear();
+        for (const { order, max } of sorted.slice().reverse()) {
+          let length = Math.min(duration, max);
+          while (length > earliest.get(order)! && (used.has(length) || [...earliest].some(
+            ([other, reserved]) => other !== order && reserved === length,
+          ))) length--;
+          resultMinutes.set(order, length);
+          used.add(length);
+        }
+
+        const longest = Math.max(...resultMinutes.values());
+        const slot = book(first, first.performer, longest, group.map(({ machine }) => machine));
+        slots.pop();
+        for (const order of group) {
+          slots.push({
+            ...order, staff: order.performer, start: slot.start,
+            end: slot.start + resultMinutes.get(order)!,
+          });
+        }
       }
 
       // Drugs ordered by the same doctor are displayed at a shared minute.
