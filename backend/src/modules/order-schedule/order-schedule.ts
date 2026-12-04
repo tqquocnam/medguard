@@ -73,6 +73,7 @@ const separateLabCodes = new Set([
 const ECG_CODE = "21.0014.1778";
 
 const staffCode = (value: string) => value.replace(/\s+/g, "").toLowerCase();
+const staffCodes = (value: string) => value.split(/[;|,]+/).map(staffCode).filter(Boolean);
 
 function minutes(value: string) {
   const [hour, minute] = value.split(":").map(Number);
@@ -140,6 +141,40 @@ export function createAutomaticSchedule(
       ]);
     }
     if (bestCount < visits.length) tryOrder(prioritized);
+    if (!best.some((entry) => entry.id === visit.id && entry.reason)) continue;
+
+    const doctors = new Set(visitOrders.filter(({ kind }) => kind === "exam")
+      .flatMap(({ doctor }) => staffCodes(doctor)));
+    const firstMinute = minutes(visit.arrival) + 1;
+    const deadline = minutes(visit.departure);
+    const blockers = best.filter((entry) => !entry.reason && entry.slots.some((slot) =>
+      slot.kind === "exam" && slot.start < deadline && slot.end > firstMinute
+      && staffCodes(slot.staff).some((code) => doctors.has(code)),
+    )).sort((a, b) => {
+      const slack = (entry: ScheduledVisit) => minutes(entry.departure) - Math.max(...entry.slots.map(({ end }) => end));
+      return slack(b) - slack(a);
+    });
+
+    // Keep the rest of the accepted plan fixed while testing a local move.
+    for (const blocker of blockers.slice(0, 10)) {
+      const fixed = best.filter((entry) => !entry.reason && entry.id !== blocker.id);
+      const ordersToTry = [bestOrders];
+      if (ecgOrders.length && echoOrders.length) {
+        const moved = new Set([...ecgOrders, ...echoOrders]);
+        const otherOrders = bestOrders.filter((order) => !moved.has(order));
+        ordersToTry.push([...echoOrders, ...otherOrders, ...ecgOrders]);
+      }
+      for (const candidateOrders of ordersToTry) {
+        const moved = createSchedule([visit, blocker], candidateOrders, shifts, settings, compactDraw, fixed);
+        if (moved.some(({ reason }) => reason)) continue;
+        const replacements = new Map(moved.map((entry) => [entry.id, entry]));
+        best = best.map((entry) => replacements.get(entry.id) ?? entry);
+        bestOrders = candidateOrders;
+        bestCount++;
+        break;
+      }
+      if (!best.some((entry) => entry.id === visit.id && entry.reason)) break;
+    }
   }
 
   const byId = new Map(best.map((visit) => [visit.id, visit]));
@@ -152,6 +187,7 @@ export function createSchedule(
   shifts: Shift[],
   settings: Settings,
   draw: (min: number, max: number) => number = randomInt,
+  fixedVisits: ScheduledVisit[] = [],
 ): ScheduledVisit[] {
   const ordersByVisit = new Map<string, Order[]>();
   for (const order of orders) {
@@ -171,6 +207,24 @@ export function createSchedule(
   }
 
   const busy = new Map<string, Uint8Array>();
+  function reserve(key: string, start: number, end: number) {
+    const day = busy.get(key) ?? new Uint8Array(1440);
+    day.fill(1, start, end);
+    busy.set(key, day);
+  }
+
+  for (const visit of fixedVisits) {
+    for (const slot of visit.slots) {
+      if (slot.start === slot.end || (slot.kind === "service"
+        && (batchedLabCodes.has(slot.code) || separateLabCodes.has(slot.code)))) continue;
+      for (const code of staffCodes(slot.staff)) {
+        const key = staffByCode.get(code);
+        if (key) reserve(key, slot.start, slot.end);
+      }
+      if (slot.machine) reserve("machine:" + slot.machine.toLowerCase(), slot.start, slot.end);
+    }
+  }
+
   return visits.map((visit) => {
     const items = ordersByVisit.get(visit.id) ?? [];
     const exams = items.filter((order) => order.kind === "exam");
@@ -182,7 +236,7 @@ export function createSchedule(
     let lastLabResult = cursor;
 
     function assignedStaff(order: Order, staff: string): string[] {
-      const actors = [...new Set(staff.split(/[;|,]+/).map(staffCode).filter(Boolean))];
+      const actors = [...new Set(staffCodes(staff))];
       const keys = actors.map((actor) => staffByCode.get(actor));
       if (!actors.length || keys.some((key) => !key)) {
         throw new Error(`Thiếu lịch trực: ${staff || order.name}`);
@@ -376,9 +430,7 @@ export function createSchedule(
       }
 
       for (const reservation of pending) {
-        const day = busy.get(reservation.key) ?? new Uint8Array(1440);
-        day.fill(1, reservation.start, reservation.end);
-        busy.set(reservation.key, day);
+        reserve(reservation.key, reservation.start, reservation.end);
       }
       return { ...visit, slots: slots.sort((a, b) => a.start - b.start) };
     } catch (error) {
