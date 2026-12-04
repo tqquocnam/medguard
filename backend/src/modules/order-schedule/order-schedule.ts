@@ -158,23 +158,39 @@ export function createAutomaticSchedule(
     });
 
     // Keep the rest of the accepted plan fixed while testing a local move.
+    const firstExam = (entry: ScheduledVisit) => entry.slots.find((slot) =>
+      slot.kind === "exam" && slot.start < deadline && slot.end > firstMinute
+      && staffCodes(slot.staff).some((code) => doctors.has(code)),
+    )?.start;
+
     function tryLocalMove(displaced: ScheduledVisit[]) {
       const displacedIds = new Set(displaced.map(({ id }) => id));
       const fixed = best.filter((entry) => !entry.reason && !displacedIds.has(entry.id));
       const ordersToTry = [bestOrders];
       if (ecgOrders.length && echoOrders.length) {
-        ordersToTry.push(ecgLastOrders(false), ecgLastOrders(true));
+        const moved = new Set([...ecgOrders, ...echoOrders]);
+        ordersToTry.push(
+          ecgLastOrders(false), ecgLastOrders(true),
+          [...echoOrders, ...ecgOrders, ...bestOrders.filter((order) => !moved.has(order))],
+          [...ecgOrders, ...echoOrders, ...bestOrders.filter((order) => !moved.has(order))],
+        );
       }
 
       const byDeadline = [...displaced].sort((a, b) => minutes(a.departure) - minutes(b.departure));
+      const starts = new Set([firstMinute, ...displaced.map((entry) => firstExam(entry) ?? firstMinute)]);
       for (const candidateOrders of ordersToTry) {
-        const moved = createSchedule([visit, ...byDeadline], candidateOrders, shifts, settings, compactDraw, fixed);
-        if (moved.some(({ reason }) => reason)) continue;
-        const replacements = new Map(moved.map((entry) => [entry.id, entry]));
-        best = best.map((entry) => replacements.get(entry.id) ?? entry);
-        bestOrders = candidateOrders;
-        bestCount++;
-        return true;
+        for (const start of starts) {
+          const moved = createSchedule(
+            [visit, ...byDeadline], candidateOrders, shifts, settings, compactDraw, fixed,
+            new Map([[visit.id, start]]),
+          );
+          if (moved.some(({ reason }) => reason)) continue;
+          const replacements = new Map(moved.map((entry) => [entry.id, entry]));
+          best = best.map((entry) => replacements.get(entry.id) ?? entry);
+          bestOrders = candidateOrders;
+          bestCount++;
+          return true;
+        }
       }
       return false;
     }
@@ -184,14 +200,18 @@ export function createAutomaticSchedule(
 
     // With only a few visits remaining, also try moving two neighboring
     // bookings to open a longer gap without rebuilding the day's plan.
-    const firstExam = (entry: ScheduledVisit) => entry.slots.find((slot) =>
-      slot.kind === "exam" && staffCodes(slot.staff).some((code) => doctors.has(code)),
-    )?.start ?? deadline;
-    const chronological = [...blockers].sort((a, b) => firstExam(a) - firstExam(b));
+    const chronological = [...blockers].sort((a, b) => (firstExam(a) ?? deadline) - (firstExam(b) ?? deadline));
     const pairs: ScheduledVisit[][] = chronological.slice(0, 12).flatMap((entry, index) =>
       chronological.slice(index + 1, index + 3).map((next) => [entry, next]),
     );
-    pairs.some(tryLocalMove);
+    if (pairs.some(tryLocalMove) || bestCount !== visits.length - 1) continue;
+
+    // A morning slot can depend on moving a later booking farther down
+    // the same clinician's queue. Only widen the search for the final visit.
+    const fartherPairs = chronological.slice(0, 6).flatMap((entry, index) =>
+      chronological.slice(index + 3, 24).map((next) => [entry, next]),
+    );
+    fartherPairs.some(tryLocalMove);
 
   }
 
@@ -206,6 +226,7 @@ export function createSchedule(
   settings: Settings,
   draw: (min: number, max: number) => number = randomInt,
   fixedVisits: ScheduledVisit[] = [],
+  earliestExam = new Map<string, number>(),
 ): ScheduledVisit[] {
   const ordersByVisit = new Map<string, Order[]>();
   for (const order of orders) {
@@ -225,10 +246,14 @@ export function createSchedule(
   }
 
   const busy = new Map<string, Uint8Array>();
+  const bookingEnds = new Map<string, Set<number>>();
   function reserve(key: string, start: number, end: number) {
     const day = busy.get(key) ?? new Uint8Array(1440);
     day.fill(1, start, end);
     busy.set(key, day);
+    const ends = bookingEnds.get(key) ?? new Set<number>();
+    ends.add(end);
+    bookingEnds.set(key, ends);
   }
 
   for (const visit of fixedVisits) {
@@ -250,7 +275,7 @@ export function createSchedule(
     const pending: { key: string; start: number; end: number }[] = [];
     const pendingLabResults: { keys: string[]; minute: number }[] = [];
     const deadline = minutes(visit.departure);
-    let cursor = minutes(visit.arrival) + 1;
+    let cursor = Math.max(minutes(visit.arrival) + 1, earliestExam.get(visit.id) ?? 0);
     let lastLabResult = cursor;
 
     function assignedStaff(order: Order, staff: string): string[] {
@@ -278,7 +303,7 @@ export function createSchedule(
         // of a working interval, including when the visit ends there.
         let free = length > 0 || (
           schedules.every((schedule) => schedule[start] === 1 || schedule[start - 1] === 1)
-          && keys.every((key) => !busy.get(key)?.[start])
+          && keys.every((key) => !busy.get(key)?.[start] || bookingEnds.get(key)?.has(start))
         );
         for (let minute = start; minute < end && free; minute++) {
           free = isOnShift(minute) && keys.every((key) => isFree(key, minute));
