@@ -7,6 +7,7 @@ import {
   type Settings, type Shift, type Visit,
 } from "./order-schedule.js";
 
+import { readScheduleXml, writeScheduleXml } from "./order-schedule-xml.js";
 import { automaticSettings } from "./order-schedule-presets.js";
 
 type Draft = {
@@ -196,6 +197,96 @@ router.get("/:date/services", async (_req, res) => {
       code: code && /^[A-Z0-9]{5}$/.test(code) ? code : undefined,
     });
   }
+});
+
+router.get("/:date/xml", async (req, res) => {
+  const date = res.locals.paymentDate as string;
+  const branch = requireBranch();
+  const draft = await getDraft(branch, date);
+  if (!draft) {
+    res.status(404).json({ message: "Chưa có lịch dự kiến để xuất." });
+    return;
+  }
+  if (req.query.version !== draft.generatedAt) {
+    res.status(409).json({ message: "Lịch đã thay đổi. Vui lòng tải lại trang trước khi xuất." });
+    return;
+  }
+  res.attachment(`lich-du-kien-${date}.xml`).type("application/xml").send(writeScheduleXml({
+    date, branch, settings: draft.settings, visits: draft.visits,
+  }));
+});
+
+router.post("/:date/xml", async (req, res) => {
+  let transfer;
+  try {
+    transfer = readScheduleXml(req.body?.xml);
+  } catch (error) {
+    res.status(400).json({ message: (error as Error).message });
+    return;
+  }
+
+  const branch = requireBranch();
+  const date = res.locals.paymentDate as string;
+  if (transfer.branch !== branch || transfer.date !== date) {
+    res.status(400).json({ message: "Chi nhánh hoặc ngày thanh toán trong XML không khớp với màn hình hiện tại." });
+    return;
+  }
+  const version = req.body?.version;
+  if (version !== null && (typeof version !== "string" || version.length > 40)) {
+    res.status(400).json({ message: "Phiên bản lịch hiện tại không hợp lệ." });
+    return;
+  }
+
+  const source = await db.query<Visit>(
+    `SELECT id::text, ma_lk AS "visitCode", ma_bn AS "patientCode", ho_ten AS name,
+            to_char(ngay_vao, 'HH24:MI:SS') AS arrival, to_char(ngay_ra, 'HH24:MI:SS') AS departure,
+            to_char(ngay_vao, 'YYYY-MM-DD') AS "workDate"
+       FROM core.medical_cases
+      WHERE ${eligibleVisits} AND ma_lk = ANY($3::text[])`,
+    [branch, date, transfer.visits.map(({ visitCode }) => visitCode)],
+  );
+  const visitsByCode = new Map(source.rows.map((visit) => [visit.visitCode, visit]));
+  const scheduled: ScheduledVisit[] = [];
+  for (const { visitCode, reason, slots } of transfer.visits) {
+    const visit = visitsByCode.get(visitCode);
+    if (!visit) {
+      res.status(422).json({ message: "Có mã lượt trong XML chưa tồn tại trong hồ sơ ngoại trú của ngày đã chọn." });
+      return;
+    }
+    if (slots.some(({ start, end }) =>
+      minuteLabel(start) + ":00" < visit.arrival || minuteLabel(end) + ":00" > visit.departure,
+    )) {
+      res.status(422).json({ message: "Có lịch vượt giờ vào–ra hiện tại của hồ sơ. Vui lòng đối chiếu lại XML dự kiến." });
+      return;
+    }
+    scheduled.push({ ...visit, slots, reason });
+  }
+
+  const current = await getDraft(branch, date);
+  if ((current?.generatedAt ?? null) !== version) {
+    res.status(409).json({ message: "Lịch đã thay đổi. Vui lòng tải lại trang trước khi nhập." });
+    return;
+  }
+  const draft: Draft = {
+    generatedAt: new Date().toISOString(),
+    settings: transfer.settings,
+    visits: scheduled,
+    mode: "auto",
+    manualSettings: current?.mode === "auto" ? current.manualSettings : current?.settings,
+  };
+  const saved = await db.query(
+    `INSERT INTO core.order_schedule_drafts (branch_id, payment_date, draft)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (branch_id, payment_date) DO UPDATE SET draft = EXCLUDED.draft
+     WHERE core.order_schedule_drafts.draft->>'generatedAt' = $4::text
+     RETURNING payment_date`,
+    [branch, date, draft, version],
+  );
+  if (!saved.rowCount) {
+    res.status(409).json({ message: "Lịch đã thay đổi. Vui lòng tải lại trang trước khi nhập." });
+    return;
+  }
+  res.json(draft);
 });
 
 router.get("/:date/excel", async (req, res) => {

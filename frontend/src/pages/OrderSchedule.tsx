@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Card, DatePicker, Form, InputNumber, Modal, Popconfirm, Space, Table, Tag, Timeline,
 } from "antd";
-import { DownloadOutlined } from "@ant-design/icons";
+import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import apiClient from "../api/apiClient";
 
@@ -59,6 +59,7 @@ const originalTime = (value: string | null) => value && /^\d{12,14}$/.test(value
   : value;
 
 function ScheduleDay({ date }: { date: string }) {
+  const importInput = useRef<HTMLInputElement>(null);
   const [form] = Form.useForm<FormValues>();
   const [services, setServices] = useState<Service[]>([]);
   const [serviceError, setServiceError] = useState("");
@@ -151,23 +152,46 @@ function ScheduleDay({ date }: { date: string }) {
     }
   }
 
-  async function exportExcel() {
+  async function exportSchedule(format: "excel" | "xml") {
     if (!draft) return;
     setExporting(true);
     setError("");
     try {
-      const { data } = await apiClient.get<Blob>(`/order-schedule/${date}/excel`, { responseType: "blob", params: { version: draft.generatedAt } });
+      const { data } = await apiClient.get<Blob>(`/order-schedule/${date}/${format}`, { responseType: "blob", params: { version: draft.generatedAt } });
       const url = URL.createObjectURL(data);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `lich-du-kien-${date}.xlsx`;
+      link.download = `lich-du-kien-${date}.${format === "excel" ? "xlsx" : "xml"}`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (failure) {
       const status = (failure as { response?: { status?: number } }).response?.status;
-      setError(status === 409 ? "Lịch đã thay đổi. Vui lòng tải lại trang trước khi xuất." : "Không tải được file Excel.");
+      setError(status === 409 ? "Lịch đã thay đổi. Vui lòng tải lại trang trước khi xuất." : "Không tải được file lịch dự kiến.");
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function importSchedule(file: File) {
+    setError("");
+    if (file.size > 12_000_000) {
+      setError("File XML lịch dự kiến vượt 12 MB.");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { data } = await apiClient.post<Draft>(`/order-schedule/${date}/xml`, {
+        xml: await file.text(),
+        version: draft?.generatedAt ?? null,
+      });
+      setDraft(data);
+      setSelected(null);
+    } catch (failure) {
+      const detail = failure as { response?: { data?: { message?: string } } };
+      setError(detail.response?.data?.message || "Không nhập được XML lịch dự kiến.");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -195,7 +219,24 @@ function ScheduleDay({ date }: { date: string }) {
                 <Button type="primary" loading={loading}>Xếp lại tự động</Button>
               </Popconfirm>
             : <Button type="primary" loading={loading} onClick={() => saveSchedule({ mode: "auto" })}>Xếp lịch tự động</Button>}
-          <Button icon={<DownloadOutlined />} loading={exporting} disabled={!draft} onClick={exportExcel}>Xuất Excel dự kiến</Button>
+          <Button icon={<DownloadOutlined />} disabled={!draft || loading || exporting} onClick={() => exportSchedule("excel")}>Xuất Excel dự kiến</Button>
+          <Button icon={<DownloadOutlined />} disabled={!draft || loading || exporting} onClick={() => exportSchedule("xml")}>Xuất XML dự kiến</Button>
+          <input
+            ref={importInput}
+            type="file"
+            accept=".xml,application/xml,text/xml"
+            hidden
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void importSchedule(file);
+            }}
+          />
+          {draft
+            ? <Popconfirm title="Thay bản lịch dự kiến đã lưu bằng file XML?" onConfirm={() => importInput.current?.click()} okText="Chọn file" cancelText="Hủy">
+                <Button icon={<UploadOutlined />} disabled={loading || exporting}>Nhập XML dự kiến</Button>
+              </Popconfirm>
+            : <Button icon={<UploadOutlined />} disabled={loading || exporting} onClick={() => importInput.current?.click()}>Nhập XML dự kiến</Button>}
         </Space>
         <details style={{ marginTop: 16 }}>
           <summary style={{ cursor: "pointer" }}>Tùy chỉnh thời lượng</summary>
