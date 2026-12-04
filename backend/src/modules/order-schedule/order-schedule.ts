@@ -124,7 +124,6 @@ export function createSchedule(
   }
 
   const busy = new Map<string, Uint8Array>();
-  const labResults = new Map<string, Set<number>>();
   return visits.map((visit) => {
     const items = ordersByVisit.get(visit.id) ?? [];
     const exams = items.filter((order) => order.kind === "exam");
@@ -161,7 +160,7 @@ export function createSchedule(
         );
         for (let minute = start; minute < end && free; minute++) {
           free = schedules.every((schedule) => schedule[minute] === 1)
-            && [...keys].every((key) => !busy.get(key)?.[minute] && !labResults.get(key)?.has(minute)
+            && [...keys].every((key) => !busy.get(key)?.[minute]
               && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key)));
         }
         if (!free) continue;
@@ -234,8 +233,8 @@ export function createSchedule(
           ...group.filter(({ machine }) => machine).map(({ machine }) => "machine:" + machine.toLowerCase()),
         ])];
 
-        // Other samples can be processed while results are pending. Reserve
-        // the reporting minute, keeping both shift endpoints and the deadline.
+        // Keep result minutes distinct within the visit. Different visits
+        // can share a result minute even when they use the same staff or machine.
         const minDuration = Math.max(...sorted.map(({ min }) => min));
         let scheduled = false;
         for (let start = cursor; start + minDuration <= deadline && !scheduled; start++) {
@@ -252,7 +251,7 @@ export function createSchedule(
                 used.has(minute)
                 || pendingLabResults.some((result) => result.minute === minute)
                 || schedules.some((schedule) => schedule[minute] !== 1 && schedule[minute - 1] !== 1)
-                || resultKeys.some((key) => labResults.get(key)?.has(minute) || busy.get(key)?.[minute])
+                || resultKeys.some((key) => busy.get(key)?.[minute])
               )) minute++;
               if (minute > end) return [];
               used.add(minute);
@@ -295,13 +294,6 @@ export function createSchedule(
         const day = busy.get(reservation.key) ?? new Uint8Array(1440);
         day.fill(1, reservation.start, reservation.end);
         busy.set(reservation.key, day);
-      }
-      for (const { keys, minute } of pendingLabResults) {
-        for (const key of keys) {
-          const results = labResults.get(key) ?? new Set<number>();
-          results.add(minute);
-          labResults.set(key, results);
-        }
       }
       return { ...visit, slots: slots.sort((a, b) => a.start - b.start) };
     } catch (error) {
