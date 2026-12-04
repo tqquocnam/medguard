@@ -146,22 +146,35 @@ router.get("/:date", async (_req, res) => {
 
 router.get("/:date/services", async (_req, res) => {
   try {
+    const branchId = requireBranch();
+    const visits = await db.query<{ id: string }>(
+      `SELECT id FROM core.medical_cases WHERE ${eligibleVisits}`,
+      [branchId, res.locals.paymentDate],
+    );
+    if (!visits.rows.length) {
+      res.json([]);
+      return;
+    }
+
     const result = await db.query<{ code: string; name: string | null }>(
-      `SELECT btrim(e.item_code) AS code, MIN(NULLIF(btrim(e.item_name), '')) AS name
-         FROM core.medical_events e
-         JOIN (SELECT id FROM core.medical_cases WHERE ${eligibleVisits}) mc
-           ON mc.id = e.medical_case_id
-        WHERE e.branch_id = $1::text AND e.source_type = 'XML3'
-          AND e.raw_data->>'MA_NHOM' IS DISTINCT FROM '13'
-          AND btrim(e.item_code) ~ '^[A-Za-z0-9_.-]{1,64}$'
-        GROUP BY btrim(e.item_code)
+      `SELECT btrim(item_code) AS code, MIN(NULLIF(btrim(item_name), '')) AS name
+         FROM core.medical_events
+        WHERE branch_id = $1 AND medical_case_id = ANY($2::uuid[])
+          AND source_type = 'XML3'
+          AND raw_data->>'MA_NHOM' IS DISTINCT FROM '13'
+          AND btrim(item_code) ~ '^[A-Za-z0-9_.-]{1,64}$'
+        GROUP BY btrim(item_code)
         ORDER BY name NULLS LAST, code`,
-      [requireBranch(), res.locals.paymentDate],
+      [branchId, visits.rows.map(({ id }) => id)],
     );
     res.json(result.rows);
   } catch (error) {
-    console.error("Order schedule services:", (error as { code?: string }).code);
-    res.status(500).json({ message: "Không tải được danh sách dịch vụ XML3." });
+    const code = (error as { code?: string }).code;
+    console.error("Order schedule services:", error);
+    res.status(500).json({
+      message: "Không tải được danh sách dịch vụ XML3.",
+      code: code && /^[A-Z0-9]{5}$/.test(code) ? code : undefined,
+    });
   }
 });
 

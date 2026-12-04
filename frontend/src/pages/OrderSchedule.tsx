@@ -91,9 +91,10 @@ function ScheduleDay({ date }: { date: string }) {
       setServiceStatus(xmlServices ? "ready" : "error");
       if (!xmlServices) {
         const status = serviceResponse.status === "rejected" ? serviceResponse.reason?.response?.status : undefined;
+        const code = serviceResponse.status === "rejected" ? serviceResponse.reason?.response?.data?.code : undefined;
         setServiceError(status === 404
           ? "Backend chưa có API dịch vụ XML3. Kiểm tra nhánh và khởi động lại backend."
-          : "Không tải được dịch vụ XML3. Kiểm tra backend local rồi thử lại.");
+          : `Không tải được dịch vụ XML3${code ? ` (PostgreSQL ${code})` : status ? ` (HTTP ${status})` : ""}.`);
       }
 
       form.setFieldsValue({
@@ -175,6 +176,7 @@ function ScheduleDay({ date }: { date: string }) {
           type="warning"
           showIcon
           title={serviceError || "Không tải được dịch vụ XML3 từ backend."}
+          description={draft ? "Anh vẫn có thể xếp lại lịch bằng cấu hình đã lưu." : undefined}
           action={<Button size="small" onClick={retryLoad}>Tải lại</Button>}
         />
       )}
@@ -219,7 +221,7 @@ function ScheduleDay({ date }: { date: string }) {
           <Space wrap style={{ marginTop: 16 }}>
             {draft
               ? <Popconfirm title="Tạo lại lịch dự kiến cho ngày này?" description="Lịch dự kiến đã lưu của chi nhánh sẽ được thay thế." onConfirm={form.submit} okText="Xếp lại" cancelText="Hủy">
-                  <Button type="primary" loading={loading} disabled={serviceStatus !== "ready"}>Xếp lại lịch</Button>
+                  <Button type="primary" loading={loading}>Xếp lại lịch</Button>
                 </Popconfirm>
               : <Button type="primary" loading={loading} disabled={serviceStatus !== "ready"} onClick={form.submit}>Tạo lịch dự kiến</Button>}
             <Button icon={<DownloadOutlined />} loading={exporting} disabled={!draft} onClick={exportExcel}>Xuất Excel dự kiến</Button>
