@@ -61,6 +61,15 @@ export const batchedLabCodes = new Set([
   "23.0166.1494", // Urê máu
 ]);
 
+// These tests also have a turnaround interval in the iCheck sample,
+// but are scheduled separately from the blood chemistry batch.
+const separateLabCodes = new Set([
+  "23.0206.1596", // Tổng phân tích nước tiểu
+  "24.0296.1717", // Toxocara
+  "24.0183.1637", // Dengue NS1Ag
+  "24.0187.1637", // Dengue IgM/IgG
+]);
+
 const staffCode = (value: string) => value.replace(/\s+/g, "").toLowerCase();
 
 function minutes(value: string) {
@@ -213,7 +222,7 @@ export function createSchedule(
       for (const group of groups.values()) {
         for (const order of group) addIndication(order);
         const [first] = group;
-        if (!batchedLabCodes.has(first.code)) {
+        if (!batchedLabCodes.has(first.code) && !separateLabCodes.has(first.code)) {
           const { min, max } = durationFor(first);
           book(first, first.performer, draw(min, max + 1));
           continue;
