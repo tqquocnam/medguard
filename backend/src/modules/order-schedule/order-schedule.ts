@@ -93,26 +93,31 @@ export function createSchedule(
   }
 
   const busy = new Map<string, Uint8Array>();
+  const labResults = new Map<string, Set<number>>();
   return visits.map((visit) => {
     const items = ordersByVisit.get(visit.id) ?? [];
     const exams = items.filter((order) => order.kind === "exam");
     const slots: Slot[] = [];
     const pending: { key: string; start: number; end: number }[] = [];
+    const pendingLabResults: { keys: string[]; minute: number }[] = [];
     const deadline = minutes(visit.departure);
     let cursor = minutes(visit.arrival) + 1;
 
-    function book(order: Order, staff: string, length: number, machines = [order.machine]) {
+    function assignedStaff(order: Order, staff: string): string[] {
       const actors = [...new Set(staff.split(/[;|,]+/).map(staffCode).filter(Boolean))];
-      const staffKeys = actors.map((actor) => staffByCode.get(actor));
-      if (!actors.length || staffKeys.some((key) => !key)) {
+      const keys = actors.map((actor) => staffByCode.get(actor));
+      if (!actors.length || keys.some((key) => !key)) {
         throw new Error(`Thiếu lịch trực: ${staff || order.name}`);
       }
+      return keys as string[];
+    }
+
+    function book(order: Order, staff: string, length: number) {
+      const staffKeys = assignedStaff(order, staff);
       const schedules = staffKeys.map((key) => availability.get(key!)!);
       const machine = order.kind === "service" ? order.machine : "";
       const keys = new Set(staffKeys as string[]);
-      if (order.kind === "service") {
-        for (const code of machines.filter(Boolean)) keys.add("machine:" + code.toLowerCase());
-      }
+      if (machine) keys.add("machine:" + machine.toLowerCase());
 
       for (let start = cursor; start + length <= deadline; start++) {
         const end = start + length;
@@ -124,7 +129,7 @@ export function createSchedule(
         );
         for (let minute = start; minute < end && free; minute++) {
           free = schedules.every((schedule) => schedule[minute] === 1)
-            && [...keys].every((key) => !busy.get(key)?.[minute]);
+            && [...keys].every((key) => !busy.get(key)?.[minute] && !labResults.get(key)?.has(minute));
         }
         if (!free) continue;
         if (length > 0) {
@@ -176,7 +181,7 @@ export function createSchedule(
       for (const group of groups.values()) {
         for (const order of group) addIndication(order);
         const [first] = group;
-        if (group.length === 1) {
+        if (!batchedLabCodes.has(first.code)) {
           const { min, max } = durationFor(first);
           book(first, first.performer, draw(min, max + 1));
           continue;
@@ -189,39 +194,52 @@ export function createSchedule(
           [sorted[i], sorted[j]] = [sorted[j], sorted[i]];
         }
         sorted.sort((a, b) => a.max - b.max);
-        const earliest = new Map<Order, number>();
-        const used = new Set<number>();
-        for (const { order, min, max } of sorted) {
-          let length = min;
-          while (used.has(length)) length++;
-          if (length > max) throw new Error("Không đủ phút trả kết quả khác nhau cho nhóm xét nghiệm máu");
-          earliest.set(order, length);
-          used.add(length);
-        }
+        const keys = assignedStaff(first, first.performer);
+        const schedules = keys.map((key) => availability.get(key)!);
+        const resultKeys = [...new Set([
+          ...keys,
+          ...group.filter(({ machine }) => machine).map(({ machine }) => "machine:" + machine.toLowerCase()),
+        ])];
 
-        const limit = Math.max(...used);
-        const latest = Math.min(deadline - cursor, Math.max(...sorted.map(({ max }) => max)));
-        const duration = latest >= limit ? draw(limit, latest + 1) : limit;
-        const resultMinutes = new Map(earliest);
-        used.clear();
-        for (const { order, max } of sorted.slice().reverse()) {
-          let length = Math.min(duration, max);
-          while (length > earliest.get(order)! && (used.has(length) || [...earliest].some(
-            ([other, reserved]) => other !== order && reserved === length,
-          ))) length--;
-          resultMinutes.set(order, length);
-          used.add(length);
-        }
+        // Other samples can be processed while results are pending. Reserve
+        // the reporting minute, keeping both shift endpoints and the deadline.
+        const minDuration = Math.max(...sorted.map(({ min }) => min));
+        let scheduled = false;
+        for (let start = cursor; start + minDuration <= deadline && !scheduled; start++) {
+          if (schedules.some((schedule) => schedule[start] !== 1)) continue;
+          const offset = Math.min(...sorted.map(({ min, max }) => max - min));
+          const randomDelay = draw(0, offset + 1);
+          function selectResults(delay: number): number[] {
+            const used = new Set<number>();
+            const results: number[] = [];
+            for (const { min, max } of sorted) {
+              const end = Math.min(start + max, deadline);
+              let minute = start + min + delay;
+              while (minute <= end && (
+                used.has(minute)
+                || schedules.some((schedule) => schedule[minute] !== 1 && schedule[minute - 1] !== 1)
+                || resultKeys.some((key) => labResults.get(key)?.has(minute) || busy.get(key)?.[minute])
+              )) minute++;
+              if (minute > end) return [];
+              used.add(minute);
+              results.push(minute);
+            }
+            return results;
+          }
 
-        const longest = Math.max(...resultMinutes.values());
-        const slot = book(first, first.performer, longest, group.map(({ machine }) => machine));
-        slots.pop();
-        for (const order of group) {
-          slots.push({
-            ...order, staff: order.performer, start: slot.start,
-            end: slot.start + resultMinutes.get(order)!,
-          });
+          let resultMinutes = selectResults(randomDelay);
+          if (!resultMinutes.length && randomDelay) resultMinutes = selectResults(0);
+          if (!resultMinutes.length) continue;
+
+          for (const [index, { order }] of sorted.entries()) {
+            const minute = resultMinutes[index];
+            slots.push({ ...order, staff: order.performer, start, end: minute });
+            pendingLabResults.push({ keys: resultKeys, minute });
+          }
+          cursor = Math.max(...resultMinutes);
+          scheduled = true;
         }
+        if (!scheduled) throw new Error(`Không đủ mốc trả kết quả riêng cho ${first.name} trước giờ ra`);
       }
 
       // Drugs ordered by the same doctor are displayed at a shared minute.
@@ -240,6 +258,13 @@ export function createSchedule(
         const day = busy.get(reservation.key) ?? new Uint8Array(1440);
         day.fill(1, reservation.start, reservation.end);
         busy.set(reservation.key, day);
+      }
+      for (const { keys, minute } of pendingLabResults) {
+        for (const key of keys) {
+          const results = labResults.get(key) ?? new Set<number>();
+          results.add(minute);
+          labResults.set(key, results);
+        }
       }
       return { ...visit, slots: slots.sort((a, b) => a.start - b.start) };
     } catch (error) {
