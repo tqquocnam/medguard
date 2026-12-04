@@ -133,6 +133,7 @@ export function createSchedule(
     const pendingLabResults: { keys: string[]; minute: number }[] = [];
     const deadline = minutes(visit.departure);
     let cursor = minutes(visit.arrival) + 1;
+    let lastLabResult = cursor;
 
     function assignedStaff(order: Order, staff: string): string[] {
       const actors = [...new Set(staff.split(/[;|,]+/).map(staffCode).filter(Boolean))];
@@ -160,7 +161,8 @@ export function createSchedule(
         );
         for (let minute = start; minute < end && free; minute++) {
           free = schedules.every((schedule) => schedule[minute] === 1)
-            && [...keys].every((key) => !busy.get(key)?.[minute] && !labResults.get(key)?.has(minute));
+            && [...keys].every((key) => !busy.get(key)?.[minute] && !labResults.get(key)?.has(minute)
+              && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key)));
         }
         if (!free) continue;
         if (length > 0) {
@@ -248,6 +250,7 @@ export function createSchedule(
               let minute = start + min + delay;
               while (minute <= end && (
                 used.has(minute)
+                || pendingLabResults.some((result) => result.minute === minute)
                 || schedules.some((schedule) => schedule[minute] !== 1 && schedule[minute - 1] !== 1)
                 || resultKeys.some((key) => labResults.get(key)?.has(minute) || busy.get(key)?.[minute])
               )) minute++;
@@ -267,12 +270,15 @@ export function createSchedule(
             slots.push({ ...order, staff: order.performer, start, end: minute });
             pendingLabResults.push({ keys: resultKeys, minute });
           }
-          cursor = Math.max(...resultMinutes);
+          lastLabResult = Math.max(lastLabResult, ...resultMinutes);
+          // The patient can proceed to another independent service while results are pending.
+          cursor = start + 1;
           scheduled = true;
         }
         if (!scheduled) throw new Error(`Không đủ mốc trả kết quả riêng cho ${first.name} trước giờ ra`);
       }
 
+      cursor = Math.max(cursor, lastLabResult);
       // Drugs ordered by the same doctor are displayed at a shared minute.
       const drugTimes = new Map<string, Slot>();
       for (const order of items.filter((item) => item.kind === "drug")) {
