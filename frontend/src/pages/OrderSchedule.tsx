@@ -55,19 +55,22 @@ const originalTime = (value: string | null) => value && /^\d{12,14}$/.test(value
 function ScheduleDay({ date }: { date: string }) {
   const [form] = Form.useForm<FormValues>();
   const [services, setServices] = useState<Service[]>([]);
+  const [serviceError, setServiceError] = useState("");
   const [serviceStatus, setServiceStatus] = useState<"loading" | "ready" | "error">("loading");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [selected, setSelected] = useState<Visit | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     const url = `/order-schedule/${date}`;
+    const options = { signal: controller.signal, timeout: 12000 };
     void Promise.allSettled([
-      apiClient.get<Draft | null>(url, { signal: controller.signal }),
-      apiClient.get<Service[]>(`${url}/services`, { signal: controller.signal }),
+      apiClient.get<Draft | null>(url, options),
+      apiClient.get<Service[]>(`${url}/services`, options),
     ]).then(([draftResponse, serviceResponse]) => {
       if (controller.signal.aborted) return;
 
@@ -81,21 +84,39 @@ function ScheduleDay({ date }: { date: string }) {
         ? Object.entries(saved.durations).map(([code, range]) => ({ code, ...range }))
         : initial.entries;
       const ranges = new Map(savedEntries.map(({ code, min, max }) => [code, { min, max }]));
-      const xmlServices = serviceResponse.status === "fulfilled" ? serviceResponse.value.data : [];
-      setServices(xmlServices);
-      setServiceStatus(serviceResponse.status === "fulfilled" ? "ready" : "error");
+      const xmlServices = serviceResponse.status === "fulfilled" && Array.isArray(serviceResponse.value.data)
+        ? serviceResponse.value.data
+        : null;
+      setServices(xmlServices ?? []);
+      setServiceStatus(xmlServices ? "ready" : "error");
+      if (!xmlServices) {
+        const status = serviceResponse.status === "rejected" ? serviceResponse.reason?.response?.status : undefined;
+        setServiceError(status === 404
+          ? "Backend chưa có API dịch vụ XML3. Kiểm tra nhánh và khởi động lại backend."
+          : "Không tải được dịch vụ XML3. Kiểm tra backend local rồi thử lại.");
+      }
 
       form.setFieldsValue({
         examMinutes: saved?.examMinutes ?? initial.examMinutes,
         defaultDuration,
-        entries: serviceResponse.status === "fulfilled"
-          ? xmlServices.map(({ code }) => ({ code, ...(ranges.get(code) ?? defaultDuration) }))
-          : savedEntries,
+        entries: xmlServices?.map(({ code }) => ({ code, ...(ranges.get(code) ?? defaultDuration) })) ?? savedEntries,
       });
-      setLoading(false);
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      setServiceStatus("error");
+      setError("Phản hồi lịch dự kiến không hợp lệ.");
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [date, form]);
+  }, [date, form, loadAttempt]);
+
+  function retryLoad() {
+    setError("");
+    setLoading(true);
+    setServiceStatus("loading");
+    setLoadAttempt((value) => value + 1);
+  }
 
   async function generate(values: FormValues) {
     const entries = values.entries ?? [];
@@ -149,6 +170,14 @@ function ScheduleDay({ date }: { date: string }) {
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       {error && <Alert type="error" showIcon title={error} />}
+      {serviceStatus === "error" && (
+        <Alert
+          type="warning"
+          showIcon
+          title={serviceError || "Không tải được dịch vụ XML3 từ backend."}
+          action={<Button size="small" onClick={retryLoad}>Tải lại</Button>}
+        />
+      )}
       <Card size="small" title="Thời lượng dự kiến">
         <Form form={form} layout="vertical" initialValues={initial} onFinish={generate} disabled={loading}>
           <Space wrap align="start">
@@ -162,7 +191,6 @@ function ScheduleDay({ date }: { date: string }) {
               <InputNumber min={1} max={180} />
             </Form.Item>
           </Space>
-          {serviceStatus === "error" && <Alert type="warning" showIcon title="Không tải được danh sách dịch vụ XML3. Tải lại trang để thử lại." />}
           {serviceStatus === "ready" && services.length === 0 && (
             <Alert type="info" showIcon title="Không có dịch vụ cận lâm sàng trong XML3 của ngày này." />
           )}
@@ -191,9 +219,9 @@ function ScheduleDay({ date }: { date: string }) {
           <Space wrap style={{ marginTop: 16 }}>
             {draft
               ? <Popconfirm title="Tạo lại lịch dự kiến cho ngày này?" description="Lịch dự kiến đã lưu của chi nhánh sẽ được thay thế." onConfirm={form.submit} okText="Xếp lại" cancelText="Hủy">
-                  <Button type="primary" loading={loading}>Xếp lại lịch</Button>
+                  <Button type="primary" loading={loading} disabled={serviceStatus !== "ready"}>Xếp lại lịch</Button>
                 </Popconfirm>
-              : <Button type="primary" loading={loading} onClick={form.submit}>Tạo lịch dự kiến</Button>}
+              : <Button type="primary" loading={loading} disabled={serviceStatus !== "ready"} onClick={form.submit}>Tạo lịch dự kiến</Button>}
             <Button icon={<DownloadOutlined />} loading={exporting} disabled={!draft} onClick={exportExcel}>Xuất Excel dự kiến</Button>
           </Space>
         </Form>

@@ -33,7 +33,7 @@ function isSettings(value: unknown): value is Settings {
 
 const router = Router();
 
-const eligibleVisits = `branch_id = $1 AND ngay_ttoan::date = $2::date
+const eligibleVisits = `branch_id = $1::text AND ngay_ttoan >= $2::date AND ngay_ttoan < $2::date + 1
   AND ngay_vao::date = ngay_ra::date
   AND btrim(ma_loai_kcb::text) IN ('1', '2', '01', '02')`;
 
@@ -145,19 +145,24 @@ router.get("/:date", async (_req, res) => {
 });
 
 router.get("/:date/services", async (_req, res) => {
-  const result = await db.query<{ code: string; name: string | null }>(
-    `SELECT btrim(e.item_code) AS code, MIN(NULLIF(btrim(e.item_name), '')) AS name
-       FROM core.medical_events e
-       JOIN (SELECT id FROM core.medical_cases WHERE ${eligibleVisits}) mc
-         ON mc.id = e.medical_case_id
-      WHERE e.branch_id = $1 AND e.source_type = 'XML3'
-        AND e.raw_data->>'MA_NHOM' IS DISTINCT FROM '13'
-        AND btrim(e.item_code) ~ '^[A-Za-z0-9_.-]{1,64}$'
-      GROUP BY btrim(e.item_code)
-      ORDER BY name NULLS LAST, code`,
-    [requireBranch(), res.locals.paymentDate],
-  );
-  res.json(result.rows);
+  try {
+    const result = await db.query<{ code: string; name: string | null }>(
+      `SELECT btrim(e.item_code) AS code, MIN(NULLIF(btrim(e.item_name), '')) AS name
+         FROM core.medical_events e
+         JOIN (SELECT id FROM core.medical_cases WHERE ${eligibleVisits}) mc
+           ON mc.id = e.medical_case_id
+        WHERE e.branch_id = $1::text AND e.source_type = 'XML3'
+          AND e.raw_data->>'MA_NHOM' IS DISTINCT FROM '13'
+          AND btrim(e.item_code) ~ '^[A-Za-z0-9_.-]{1,64}$'
+        GROUP BY btrim(e.item_code)
+        ORDER BY name NULLS LAST, code`,
+      [requireBranch(), res.locals.paymentDate],
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error("Order schedule services:", (error as { code?: string }).code);
+    res.status(500).json({ message: "Không tải được danh sách dịch vụ XML3." });
+  }
 });
 
 router.get("/:date/excel", async (req, res) => {
