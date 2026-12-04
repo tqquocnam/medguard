@@ -19,6 +19,9 @@ const ranges: Record<string, readonly [number, number]> = {
   "18.0112.0029": [2, 2],
   "18.0115.0029": [2, 2],
   "18.0119.0028": [1, 1],
+  // The iCheck rows are point timestamps. XML3 in the MedGuard export
+  // shows 2–3 minutes from performance to result for this service.
+  "20.0013.2048": [2, 3],
   "21.0014.1778": [15, 15],
   "23.0206.1596": [14, 19],
   "23.0244.1544": [14, 19],
