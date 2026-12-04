@@ -98,13 +98,20 @@ export function createSchedule(
 
       for (let start = cursor; start + length <= deadline; start++) {
         const end = start + length;
-        let free = true;
+        // A prescription is a timestamp. It may be recorded at the end
+        // of a working interval, including when the visit ends there.
+        let free = length > 0 || (
+          schedules.every((schedule) => schedule[start] === 1 || schedule[start - 1] === 1)
+          && [...keys].every((key) => !busy.get(key)?.[start])
+        );
         for (let minute = start; minute < end && free; minute++) {
           free = schedules.every((schedule) => schedule[minute] === 1)
             && [...keys].every((key) => !busy.get(key)?.[minute]);
         }
         if (!free) continue;
-        for (const key of keys) pending.push({ key, start, end });
+        if (length > 0) {
+          for (const key of keys) pending.push({ key, start, end });
+        }
         const slot = { ...order, staff, machine, start, end };
         slots.push(slot);
         cursor = end;
@@ -147,7 +154,7 @@ export function createSchedule(
         if (existing) {
           slots.push({ ...existing, ...order, machine: "" });
         } else {
-          drugTimes.set(code, book(order, order.doctor, 1));
+          drugTimes.set(code, book(order, order.doctor, 0));
         }
       }
 
