@@ -132,13 +132,15 @@ export function createAutomaticSchedule(
       const moved = new Set(preferred);
       tryOrder(prioritized, compactDraw, [...preferred, ...bestOrders.filter((order) => !moved.has(order))]);
     }
+    function ecgLastOrders(echoFirst: boolean) {
+      const other = bestOrders.filter((order) => !ecgOrders.includes(order)
+        && (!echoFirst || !echoOrders.includes(order)));
+      return [...(echoFirst ? echoOrders : []), ...other, ...ecgOrders];
+    }
+
     if (bestCount < visits.length && ecgOrders.length && echoOrders.length) {
-      // An ECG near discharge can fit only when the other procedures
-      // and sample collection are placed before it.
-      const moved = new Set([...echoOrders, ...ecgOrders]);
-      tryOrder(prioritized, compactDraw, [
-        ...echoOrders, ...bestOrders.filter((order) => !moved.has(order)), ...ecgOrders,
-      ]);
+      tryOrder(prioritized, compactDraw, ecgLastOrders(false));
+      if (bestCount < visits.length) tryOrder(prioritized, compactDraw, ecgLastOrders(true));
     }
     if (bestCount < visits.length) tryOrder(prioritized);
     if (!best.some((entry) => entry.id === visit.id && entry.reason)) continue;
@@ -160,9 +162,7 @@ export function createAutomaticSchedule(
       const fixed = best.filter((entry) => !entry.reason && entry.id !== blocker.id);
       const ordersToTry = [bestOrders];
       if (ecgOrders.length && echoOrders.length) {
-        const moved = new Set([...ecgOrders, ...echoOrders]);
-        const otherOrders = bestOrders.filter((order) => !moved.has(order));
-        ordersToTry.push([...echoOrders, ...otherOrders, ...ecgOrders]);
+        ordersToTry.push(ecgLastOrders(false), ecgLastOrders(true));
       }
       for (const candidateOrders of ordersToTry) {
         const moved = createSchedule([visit, blocker], candidateOrders, shifts, settings, compactDraw, fixed);
