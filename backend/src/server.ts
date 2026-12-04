@@ -44,6 +44,7 @@ import reportsRoutes
 import { createExamDoctorRouter }
   from "./modules/medical-case/exam-doctors.routes.js";
 import { requireAuth } from "./modules/auth/auth.middleware.js";
+import orderScheduleRoutes from "./modules/order-schedule/order-schedule.routes.js";
 
 // ======================================================
 // APP
@@ -373,6 +374,8 @@ app.use(
   requireAuth,
   createExamDoctorRouter(db)
 );
+app.use("/api/order-schedule", orderScheduleRoutes);
+
 // ======================================================
 // 404
 // ======================================================

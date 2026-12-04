@@ -1,0 +1,187 @@
+import { Router } from "express";
+import ExcelJS from "exceljs";
+import { requireBranch } from "../../config/branch-context.js";
+import { db } from "../../config/database.js";
+import {
+  createSchedule, minuteLabel, type Duration, type Order, type ScheduledVisit,
+  type Settings, type Shift, type Visit,
+} from "./order-schedule.js";
+
+type Draft = { generatedAt: string; settings: Settings; visits: ScheduledVisit[] };
+
+const labels = {
+  exam: "Công khám",
+  indication: "Chỉ định dịch vụ",
+  service: "Thực hiện – kết quả",
+  drug: "Kê thuốc",
+};
+
+function isDuration(value: unknown): value is Duration {
+  if (typeof value !== "object" || value === null) return false;
+  const { min, max } = value as Duration;
+  return Number.isInteger(min) && Number.isInteger(max) && min >= 1 && max >= min && max <= 180;
+}
+
+function isSettings(value: unknown): value is Settings {
+  if (typeof value !== "object" || value === null) return false;
+  const { examMinutes, defaultDuration, durations } = value as Settings;
+  return Number.isInteger(examMinutes) && examMinutes >= 1 && examMinutes <= 180
+    && isDuration(defaultDuration) && !!durations && typeof durations === "object"
+    && !Array.isArray(durations) && Object.keys(durations).length <= 1000
+    && Object.entries(durations).every(([code, range]) => /^[\w.-]{1,64}$/.test(code) && isDuration(range));
+}
+
+const router = Router();
+
+router.use("/:date", (req, res, next) => {
+  const value = req.params.date;
+  const date = new Date(value + "T00:00:00Z");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(date.getTime())
+    || date.toISOString().slice(0, 10) !== value || value.slice(0, 4) === "0000") {
+    res.status(400).json({ message: "Ngày thanh toán không hợp lệ." });
+    return;
+  }
+  res.locals.paymentDate = value;
+  next();
+});
+
+router.post("/:date", async (req, res) => {
+  const settings = req.body;
+  if (!isSettings(settings)) {
+    res.status(400).json({ message: "Kiểm tra mã dịch vụ và thời lượng từ 1 đến 180 phút." });
+    return;
+  }
+
+  const branchId = requireBranch();
+  const date = res.locals.paymentDate as string;
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    const visits = await client.query<Visit>(
+      `SELECT id::text, ma_lk AS "visitCode", ma_bn AS "patientCode", ho_ten AS name,
+              to_char(ngay_vao, 'HH24:MI:SS') AS arrival, to_char(ngay_ra, 'HH24:MI:SS') AS departure,
+              to_char(ngay_vao, 'YYYY-MM-DD') AS "workDate"
+         FROM core.medical_cases
+        WHERE branch_id = $1 AND ngay_ttoan::date = $2::date
+          AND ngay_vao::date = ngay_ra::date
+          AND btrim(ma_loai_kcb::text) IN ('1', '2', '01', '02')
+        ORDER BY ngay_vao, ngay_ra, ma_lk, id`,
+      [branchId, date],
+    );
+    const orders = await client.query<Order>(
+      `SELECT medical_case_id::text AS "visitId",
+              CASE WHEN source_type = 'XML2' THEN 'drug'
+                   WHEN raw_data->>'MA_NHOM' = '13' THEN 'exam' ELSE 'service' END AS kind,
+              btrim(item_code) AS code, COALESCE(item_name, item_code) AS name,
+              btrim(COALESCE(doctor_code, '')) AS doctor,
+              btrim(COALESCE(performer_code, '')) AS performer,
+              btrim(COALESCE(raw_data->>'MA_MAY', '')) AS machine,
+              NULLIF(raw_data->>'NGAY_YL', '') AS "originalOrder",
+              NULLIF(raw_data->>'NGAY_TH_YL', '') AS "originalStart",
+              NULLIF(raw_data->>'NGAY_KQ', '') AS "originalResult"
+         FROM core.medical_events
+        WHERE branch_id = $1 AND medical_case_id = ANY($2::uuid[])
+          AND source_type IN ('XML2', 'XML3') AND NULLIF(btrim(item_code), '') IS NOT NULL
+        ORDER BY start_time NULLS LAST, id`,
+      [branchId, visits.rows.map((visit) => visit.id)],
+    );
+    const shifts = await client.query<Shift & { workDate: string }>(
+      `SELECT s.staff_id::text AS "staffId",
+              array_remove(ARRAY[NULLIF(btrim(ms.license_number), ''),
+                                 NULLIF(btrim(ms.social_insurance_code), '')], NULL) AS codes,
+              to_char(s.work_date, 'YYYY-MM-DD') AS "workDate",
+              to_char(s.start_time, 'HH24:MI') AS start, to_char(s.end_time, 'HH24:MI') AS end
+         FROM catalog.medical_staff_schedules s
+         JOIN catalog.medical_staff ms ON ms.id = s.staff_id AND ms.branch_id = s.branch_id
+        WHERE s.branch_id = $1 AND s.work_date = ANY($2::date[])
+          AND s.status = 'ACTIVE' AND ms.active = TRUE
+        ORDER BY s.staff_id, s.start_time`,
+      [branchId, [...new Set(visits.rows.map((visit) => visit.workDate))]],
+    );
+
+    const scheduled: ScheduledVisit[] = [];
+    for (const day of new Set(visits.rows.map((visit) => visit.workDate))) {
+      scheduled.push(...createSchedule(
+        visits.rows.filter((visit) => visit.workDate === day),
+        orders.rows,
+        shifts.rows.filter((shift) => shift.workDate === day),
+        settings,
+      ));
+    }
+    const draft: Draft = { generatedAt: new Date().toISOString(), settings, visits: scheduled };
+    await client.query(
+      `INSERT INTO core.order_schedule_drafts (branch_id, payment_date, draft)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (branch_id, payment_date) DO UPDATE SET draft = EXCLUDED.draft`,
+      [branchId, date, draft],
+    );
+    await client.query("COMMIT");
+    res.json(draft);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    if ((error as { code?: string }).code === "40001") {
+      res.status(409).json({ message: "Lịch vừa được cập nhật. Vui lòng tải lại trước khi xếp tiếp." });
+      return;
+    }
+    console.error("Order schedule:", (error as { code?: string }).code);
+    res.status(500).json({ message: "Không tạo được lịch dự kiến." });
+  } finally {
+    client.release();
+  }
+});
+
+async function getDraft(branchId: string, date: string) {
+  const result = await db.query<{ draft: Draft }>(
+    "SELECT draft FROM core.order_schedule_drafts WHERE branch_id = $1 AND payment_date = $2",
+    [branchId, date],
+  );
+  return result.rows[0]?.draft ?? null;
+}
+
+router.get("/:date", async (_req, res) => {
+  res.json(await getDraft(requireBranch(), res.locals.paymentDate));
+});
+
+router.get("/:date/excel", async (req, res) => {
+  const date = res.locals.paymentDate as string;
+  const draft = await getDraft(requireBranch(), date);
+  if (!draft) {
+    res.status(404).json({ message: "Chưa có lịch dự kiến để xuất." });
+    return;
+  }
+
+  if (req.query.version !== draft.generatedAt) {
+    res.status(409).json({ message: "Lịch đã thay đổi. Vui lòng tải lại trang trước khi xuất." });
+    return;
+  }
+
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet("Lịch dự kiến");
+  sheet.addRow([
+    "Mã lượt khám", "Mã bệnh nhân", "Họ và tên", "Ngày khám", "Giờ vào gốc", "Giờ ra gốc",
+    "Bước", "Mã dịch vụ/thuốc", "Nội dung", "Nhân viên", "Máy",
+    "Bắt đầu dự kiến", "Kết thúc dự kiến", "Y lệnh gốc", "Thực hiện gốc", "Kết quả gốc", "Trạng thái",
+  ]);
+  sheet.getRow(1).font = { bold: true };
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+  [24, 16, 28, 14, 14, 14, 24, 20, 44, 20, 16, 20, 20, 18, 18, 18, 44].forEach((width, index) => {
+    sheet.getColumn(index + 1).width = width;
+  });
+  for (const visit of draft.visits) {
+    const identity = [visit.visitCode, visit.patientCode, visit.name, visit.workDate, visit.arrival, visit.departure];
+    if (visit.reason) {
+      sheet.addRow([...identity, ...Array(10).fill(null), visit.reason]);
+    }
+    for (const slot of visit.slots) {
+      sheet.addRow([
+        ...identity, labels[slot.kind], slot.code, slot.name, slot.staff, slot.machine,
+        minuteLabel(slot.start), minuteLabel(slot.end),
+        slot.originalOrder, slot.originalStart, slot.originalResult, "Lịch dự kiến",
+      ]);
+    }
+  }
+  const buffer = await book.xlsx.writeBuffer();
+  res.attachment(`lich-du-kien-${date}.xlsx`).send(Buffer.from(buffer));
+});
+
+export default router;

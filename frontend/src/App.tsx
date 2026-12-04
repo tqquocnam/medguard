@@ -9,6 +9,7 @@ import Catalog from "./pages/Catalog";
 import Account from "./pages/Account";
 import Login from "./pages/Login";
 import StaffSchedules from "./pages/StaffSchedules";
+import OrderSchedule from "./pages/OrderSchedule";
 
 import Machines from "./pages/CataLog/Machines";
 import Services from "./pages/CataLog/Services";
@@ -42,6 +43,7 @@ export default function App() {
           <Route path="/medical-cases" element={<MedicalCases />} />
           <Route path="/checks" element={<Checks />} />
           <Route path="/schedule" element={<StaffSchedules />} />
+          <Route path="/order-schedule" element={<OrderSchedule />} />
           <Route path="/doctors" element={<Doctors />} />
           <Route path="/account" element={<Account />} />
 

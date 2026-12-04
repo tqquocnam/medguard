@@ -72,6 +72,7 @@ export default function MainLayout() {
       label: "NGHIỆP VỤ & HỆ THỐNG",
       children: [
         { key: "/schedule", icon: <CalendarOutlined />, label: "Lịch trực" },
+        { key: "/order-schedule", icon: <CalendarOutlined />, label: "Sắp xếp y lệnh" },
         { key: "/doctors", icon: <MedicineBoxOutlined />, label: "Bác sĩ khám" },
         ...(isAdmin ? [{ key: "/catalog", icon: <AppstoreOutlined />, label: "Danh mục" }] : []),
       ],

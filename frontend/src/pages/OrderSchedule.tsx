@@ -1,0 +1,234 @@
+import { useEffect, useState } from "react";
+import {
+  Alert, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Popconfirm, Space, Table, Tag, Timeline,
+} from "antd";
+import { DownloadOutlined, PlusOutlined } from "@ant-design/icons";
+import dayjs from "dayjs";
+import apiClient from "../api/apiClient";
+
+type Range = { min: number; max: number };
+type Settings = { examMinutes: number; defaultDuration: Range; durations: Record<string, Range> };
+type FormValues = Omit<Settings, "durations"> & { entries: (Range & { code: string })[] };
+type Slot = {
+  kind: "exam" | "indication" | "service" | "drug";
+  code: string;
+  name: string;
+  staff: string;
+  machine: string;
+  start: number;
+  end: number;
+  originalOrder: string | null;
+  originalStart: string | null;
+  originalResult: string | null;
+};
+type Visit = {
+  id: string;
+  visitCode: string;
+  patientCode: string | null;
+  name: string | null;
+  workDate: string;
+  arrival: string;
+  departure: string;
+  slots: Slot[];
+  reason?: string;
+};
+type Draft = { generatedAt: string; visits: Visit[]; settings: Settings };
+
+const labels = {
+  exam: "Công khám",
+  indication: "Chỉ định",
+  service: "Thực hiện – kết quả",
+  drug: "Kê thuốc",
+};
+const initial: FormValues = {
+  examMinutes: 5,
+  defaultDuration: { min: 5, max: 5 },
+  entries: [{ code: "18.0015.0001", min: 2, max: 6 }],
+};
+const time = (minute: number) =>
+  [Math.floor(minute / 60), minute % 60].map((part) => String(part).padStart(2, "0")).join(":");
+const originalTime = (value: string | null) => value && /^\d{12,14}$/.test(value)
+  ? `${value.slice(6, 8)}/${value.slice(4, 6)}/${value.slice(0, 4)} ${value.slice(8, 10)}:${value.slice(10, 12)}${value.length === 14 ? ":" + value.slice(12) : ""}`
+  : value;
+
+function ScheduleDay({ date }: { date: string }) {
+  const [form] = Form.useForm<FormValues>();
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [selected, setSelected] = useState<Visit | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiClient.get<Draft | null>(`/order-schedule/${date}`, { signal: controller.signal })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        setDraft(data);
+        if (data) {
+          form.setFieldsValue({
+            examMinutes: data.settings.examMinutes,
+            defaultDuration: data.settings.defaultDuration,
+            entries: Object.entries(data.settings.durations).map(([code, range]) => ({ code, ...range })),
+          });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError("Không tải được lịch dự kiến.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [date, form]);
+
+  async function generate(values: FormValues) {
+    const entries = values.entries ?? [];
+    const durations = Object.fromEntries(entries.map(({ code, min, max }) => [code.trim(), { min, max }]));
+    if (Object.keys(durations).length !== entries.length || values.defaultDuration.min > values.defaultDuration.max
+      || entries.some(({ min, max }) => min > max)) {
+      setError("Mỗi mã dịch vụ chỉ nhập một lần. Số phút tối đa phải từ mức tối thiểu trở lên.");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    try {
+      const { data } = await apiClient.post<Draft>(`/order-schedule/${date}`, {
+        examMinutes: values.examMinutes, defaultDuration: values.defaultDuration, durations,
+      });
+      setDraft(data);
+    } catch (failure) {
+      const detail = failure as { response?: { data?: { message?: string } } };
+      setError(detail.response?.data?.message || "Không tạo được lịch dự kiến.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function exportExcel() {
+    if (!draft) return;
+    setExporting(true);
+    setError("");
+    try {
+      const { data } = await apiClient.get<Blob>(`/order-schedule/${date}/excel`, { responseType: "blob", params: { version: draft.generatedAt } });
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `lich-du-kien-${date}.xlsx`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (failure) {
+      const status = (failure as { response?: { status?: number } }).response?.status;
+      setError(status === 409 ? "Lịch đã thay đổi. Vui lòng tải lại trang trước khi xuất." : "Không tải được file Excel.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const visits = draft?.visits ?? [];
+  const scheduledCount = visits.filter((visit) => !visit.reason).length;
+  const minuteRules = [{ required: true, type: "integer" as const, min: 1, max: 180 }];
+  return (
+    <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      {error && <Alert type="error" showIcon title={error} />}
+      <Card size="small" title="Thời lượng dự kiến">
+        <Form form={form} layout="vertical" initialValues={initial} onFinish={generate} disabled={loading}>
+          <Space wrap align="start">
+            <Form.Item name="examMinutes" label="Công khám (phút)" rules={minuteRules}>
+              <InputNumber min={1} max={180} />
+            </Form.Item>
+            <Form.Item name={["defaultDuration", "min"]} label="CLS mặc định, từ (phút)" rules={minuteRules}>
+              <InputNumber min={1} max={180} />
+            </Form.Item>
+            <Form.Item name={["defaultDuration", "max"]} label="CLS mặc định, đến (phút)" rules={minuteRules}>
+              <InputNumber min={1} max={180} />
+            </Form.Item>
+          </Space>
+          <Form.List name="entries">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map(({ key, name }) => (
+                  <div key={key}>
+                    <Space wrap align="start">
+                      <Form.Item name={[name, "code"]} label="Mã dịch vụ" rules={[{ required: true, pattern: /^[\w.-]{1,64}$/ }]}>
+                        <Input placeholder="18.0015.0001" />
+                      </Form.Item>
+                      <Form.Item name={[name, "min"]} label="Từ (phút)" rules={minuteRules}>
+                        <InputNumber min={1} max={180} />
+                      </Form.Item>
+                      <Form.Item name={[name, "max"]} label="Đến (phút)" rules={minuteRules}>
+                        <InputNumber min={1} max={180} />
+                      </Form.Item>
+                      <Button type="link" danger onClick={() => remove(name)}>Xóa khoảng giờ</Button>
+                    </Space>
+                  </div>
+                ))}
+                <Button icon={<PlusOutlined />} onClick={() => add({ min: 2, max: 6 })}>Thêm mã dịch vụ</Button>
+              </>
+            )}
+          </Form.List>
+          <Space wrap style={{ marginTop: 16 }}>
+            {draft
+              ? <Popconfirm title="Tạo lại lịch dự kiến cho ngày này?" description="Lịch dự kiến đã lưu của chi nhánh sẽ được thay thế." onConfirm={form.submit} okText="Xếp lại" cancelText="Hủy">
+                  <Button type="primary" loading={loading}>Xếp lại lịch</Button>
+                </Popconfirm>
+              : <Button type="primary" loading={loading} onClick={form.submit}>Tạo lịch dự kiến</Button>}
+            <Button icon={<DownloadOutlined />} loading={exporting} disabled={!draft} onClick={exportExcel}>Xuất Excel dự kiến</Button>
+          </Space>
+        </Form>
+      </Card>
+      <Card size="small" title={draft ? `Đã xếp ${scheduledCount}/${visits.length} lượt · ${visits.length - scheduledCount} chưa xếp` : "Danh sách lượt khám"}>
+        <Table<Visit>
+          rowKey="id"
+          size="small"
+          loading={loading}
+          dataSource={visits}
+          locale={{ emptyText: draft ? "Không có lượt ngoại trú trong ngày thanh toán này" : "Chưa tạo lịch dự kiến" }}
+          pagination={{ defaultPageSize: 25, showSizeChanger: true }}
+          scroll={{ x: 760 }}
+          columns={[
+            { title: "Mã BN", dataIndex: "patientCode" },
+            { title: "Họ và tên", dataIndex: "name", render: (value, visit) => <Button type="link" onClick={() => setSelected(visit)}>{value || visit.visitCode}</Button> },
+            { title: "Ngày khám", dataIndex: "workDate" },
+            { title: "Giờ vào – ra gốc", render: (_, visit) => `${visit.arrival} – ${visit.departure}` },
+            { title: "Trạng thái", render: (_, visit) => visit.reason || <Tag color="green">Đã xếp</Tag> },
+          ]}
+        />
+      </Card>
+      <Modal open={!!selected} title={`Lịch dự kiến · ${selected?.name || selected?.visitCode || ""}`} footer={null} onCancel={() => setSelected(null)} width={720}>
+        {selected?.reason && <Alert type="warning" showIcon title={selected.reason} />}
+        {selected && <Timeline items={[
+          { content: `${selected.arrival} · Đăng ký khám (giờ gốc)` },
+          ...selected.slots.map((slot) => ({
+            content: <div>
+              <strong>{time(slot.start)}{slot.end !== slot.start && `–${time(slot.end)}`} · {labels[slot.kind]}</strong>
+              <div>{slot.name} · {slot.code}</div>
+              <div>{slot.staff}{slot.machine && ` · Máy ${slot.machine}`}</div>
+              {slot.originalOrder && <div>Y lệnh gốc {originalTime(slot.originalOrder)}</div>}
+              {slot.kind === "service" && slot.originalStart && <div>Thực hiện gốc {originalTime(slot.originalStart)}</div>}
+              {slot.kind === "service" && slot.originalResult && <div>Kết quả gốc {originalTime(slot.originalResult)}</div>}
+            </div>,
+          })),
+          { content: `${selected.departure} · Kết thúc lượt khám (giờ gốc)` },
+        ]} />}
+      </Modal>
+    </Space>
+  );
+}
+
+export default function OrderSchedule() {
+  const [date, setDate] = useState(() => new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date()));
+  return (
+    <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <h2 style={{ margin: 0 }}>Sắp xếp y lệnh</h2>
+      <Space wrap>
+        <label htmlFor="order-schedule-date">Ngày thanh toán</label>
+        <DatePicker id="order-schedule-date" allowClear={false} format="DD/MM/YYYY" value={dayjs(date)} onChange={(value) => value && setDate(value.format("YYYY-MM-DD"))} />
+      </Space>
+      <ScheduleDay key={date} date={date} />
+    </Space>
+  );
+}
