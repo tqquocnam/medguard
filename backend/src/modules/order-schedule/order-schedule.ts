@@ -120,13 +120,16 @@ export function createAutomaticSchedule(
     if (bestCount === visits.length) break;
     if (!best.some((entry) => entry.id === visit.id && entry.reason)) continue;
     const prioritized = [visit, ...bestOrder.filter(({ id }) => id !== visit.id)];
-    const visitOrders = orders.filter(({ visitId }) => visitId === visit.id);
-    if (visitOrders.some(({ kind, code }) => kind === "service" && code === ECG_CODE)) {
-      const ecgFirst = [
-        ...visitOrders.filter(({ kind, code }) => kind === "service" && code === ECG_CODE),
-        ...bestOrders.filter(({ visitId, kind, code }) => visitId !== visit.id || kind !== "service" || code !== ECG_CODE),
-      ];
-      tryOrder(prioritized, compactDraw, ecgFirst);
+    const visitOrders = bestOrders.filter(({ visitId }) => visitId === visit.id);
+    const ecgOrders = visitOrders.filter(({ kind, code }) => kind === "service" && code === ECG_CODE);
+    const echoOrders = visitOrders.filter(({ kind, code }) => kind === "service" && code === "18.0052.0004");
+    const preferredOrders = ecgOrders.length && echoOrders.length
+      ? [[...ecgOrders, ...echoOrders], [...echoOrders, ...ecgOrders], ecgOrders]
+      : [ecgOrders];
+    for (const preferred of preferredOrders) {
+      if (bestCount === visits.length || !preferred.length) break;
+      const moved = new Set(preferred);
+      tryOrder(prioritized, compactDraw, [...preferred, ...bestOrders.filter((order) => !moved.has(order))]);
     }
     if (bestCount < visits.length) tryOrder(prioritized);
   }
