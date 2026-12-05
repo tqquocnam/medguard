@@ -319,6 +319,9 @@ export function createSchedule(
     const slots: Slot[] = [];
     const pending: { key: string; start: number; end: number }[] = [];
     const pendingLabResults: { keys: string[]; minute: number }[] = [];
+    const hasPendingBooking = (key: string, minute: number) =>
+      pending.some((reservation) => reservation.key === key
+        && reservation.start <= minute && minute < reservation.end);
     const deadline = minutes(visit.departure);
     let cursor = Math.max(minutes(visit.arrival) + 1, earliestExam.get(visit.id) ?? 0);
     let lastClinicalEnd = cursor;
@@ -339,9 +342,6 @@ export function createSchedule(
       const machineKey = machine ? "machine:" + machine.toLowerCase() : null;
       const keys = machineKey ? [...staffKeys, machineKey] : staffKeys;
       const isOnShift = (minute: number) => schedules.every((schedule) => schedule[minute] === 1);
-      const hasPendingBooking = (key: string, minute: number) =>
-        pending.some((reservation) => reservation.key === key
-          && reservation.start <= minute && minute < reservation.end);
       const isFree = (key: string, minute: number) => !busy.get(key)?.[minute]
         && !hasPendingBooking(key, minute)
         && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
