@@ -26,7 +26,6 @@ export function checkDraftSchedule(visits: ScheduledVisit[]) {
       report(visit, "Công khám phải bắt đầu sau giờ vào gốc.");
     }
 
-    const labResults = new Set<number>();
     const lastClinicalEnd = Math.max(0, ...visit.slots
       .filter(({ kind }) => kind === "exam" || kind === "service").map(({ end }) => end));
     for (const slot of visit.slots) {
@@ -49,11 +48,7 @@ export function checkDraftSchedule(visits: ScheduledVisit[]) {
       if (kind === "service" && code === "21.0014.1778" && end - start < 15) {
         report(visit, "Điện tim thường dưới 15 phút.");
       }
-      if (kind === "service" && isLabTurnaround(code)) {
-        if (labResults.has(end)) report(visit, `Trùng phút trả kết quả xét nghiệm ${minuteLabel(end)} trong cùng lượt.`);
-        labResults.add(end);
-        continue;
-      }
+      if (kind === "service" && isLabTurnaround(code)) continue;
       if (start === end || (kind !== "exam" && kind !== "service")) continue;
       const keys = new Set(slot.staff.split(/[;|,]+/).map((value) => value.replace(/\s+/g, "").toLowerCase())
         .filter(Boolean).map((value) => "nhân viên " + value));

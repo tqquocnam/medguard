@@ -521,13 +521,7 @@ export function createSchedule(
           continue;
         }
 
-        // Assign the tightest upper bounds first, keeping each result minute distinct.
-        const sorted = group.map((order) => ({ order, ...durationFor(order) }));
-        for (let i = sorted.length - 1; i > 0; i--) {
-          const j = draw(0, i + 1);
-          [sorted[i], sorted[j]] = [sorted[j], sorted[i]];
-        }
-        sorted.sort((a, b) => a.max - b.max);
+        const timedOrders = group.map((order) => ({ order, ...durationFor(order) }));
         const keys = assignedStaff(first, first.performer);
         const schedules = keys.map((key) => availability.get(key)!);
         const resultKeys = [...new Set([
@@ -535,48 +529,44 @@ export function createSchedule(
           ...group.filter(({ machine }) => machine).map(({ machine }) => "machine:" + machine.toLowerCase()),
         ])];
 
-        // Keep result minutes distinct within the visit. Different visits
-        // can share a result minute even when they use the same staff or machine.
-        const minDuration = Math.max(...sorted.map(({ min }) => min));
+        const minDuration = Math.max(...timedOrders.map(({ min }) => min));
+        const maxSharedDuration = Math.min(...timedOrders.map(({ max }) => max));
         const groupCursor = Math.max(...group.map(serviceReady));
+        const canReturnResult = (minute: number) =>
+          schedules.every((schedule) => schedule[minute] === 1 || schedule[minute - 1] === 1)
+          && resultKeys.every((key) => !busy.get(key)?.[minute] && !hasPendingBooking(key, minute));
+
         let scheduled = false;
         for (let start = groupCursor; start + minDuration <= deadline && !scheduled; start++) {
           if (schedules.some((schedule) => schedule[start] !== 1)) continue;
-          const offset = Math.min(...sorted.map(({ min, max }) => max - min));
-          const randomDelay = draw(0, offset + 1);
-          function selectResults(delay: number): number[] {
-            const used = new Set<number>();
-            const results: number[] = [];
-            for (const { min, max } of sorted) {
-              const end = Math.min(start + max, deadline);
-              let minute = start + min + delay;
-              while (minute <= end && (
-                used.has(minute)
-                || pendingLabResults.some((result) => result.minute === minute)
-                || schedules.some((schedule) => schedule[minute] !== 1 && schedule[minute - 1] !== 1)
-                || resultKeys.some((key) => busy.get(key)?.[minute] || hasPendingBooking(key, minute))
-              )) minute++;
-              if (minute > end) return [];
-              used.add(minute);
-              results.push(minute);
+          function findResult(min: number, max: number) {
+            const earliest = start + min;
+            const latest = Math.min(start + max, deadline);
+            const previous = pendingLabResults.find(({ minute }) =>
+              minute >= earliest && minute <= latest && canReturnResult(minute));
+            if (previous) return previous.minute;
+            for (let minute = earliest; minute <= latest; minute++) {
+              if (canReturnResult(minute)) return minute;
             }
-            return results;
+            return undefined;
           }
 
-          let resultMinutes = selectResults(randomDelay);
-          if (!resultMinutes.length && randomDelay) resultMinutes = selectResults(0);
-          if (!resultMinutes.length) continue;
+          const sharedMinute = findResult(minDuration, maxSharedDuration);
+          const results = timedOrders.map(({ min, max }) => sharedMinute ?? findResult(min, max));
+          if (results.some((minute) => minute === undefined)) continue;
+          const resultMinutes = results.filter((minute): minute is number => minute !== undefined);
 
-          for (const [index, { order }] of sorted.entries()) {
-            const minute = resultMinutes[index];
-            slots.push({ ...order, staff: order.performer, start, end: minute });
+          for (const [index, { order }] of timedOrders.entries()) {
+            slots.push({ ...order, staff: order.performer, start, end: resultMinutes[index] });
+          }
+          for (const minute of new Set(resultMinutes)) {
             pendingLabResults.push({ keys: resultKeys, minute });
           }
           lastClinicalEnd = Math.max(lastClinicalEnd, ...resultMinutes);
           // The patient can proceed to another independent service while results are pending.
           scheduled = true;
         }
-        if (!scheduled) throw new Error(`Không đủ mốc trả kết quả riêng cho ${first.name} trước giờ ra`);
+        if (!scheduled) throw new Error(`Không tìm được giờ trả kết quả cho ${first.name} trước giờ ra`);
       }
 
       cursor = Math.max(cursor, lastClinicalEnd);

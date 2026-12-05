@@ -36,10 +36,8 @@ export function automaticSettings(): Settings {
   const durations: Record<string, Duration> = Object.fromEntries(
     Object.entries(ranges).map(([code, [min, max]]) => [code, { min, max }]),
   );
-  // The sample used 14–19 minutes. Extend the window so a full batch
-  // can have distinct result minutes as required by this scheduler.
   for (const code of batchedLabCodes) {
-    durations[code] = { min: 14, max: 14 + batchedLabCodes.size - 1 };
+    durations[code] = { min: 14, max: 19 };
   }
   return { examMinutes: 5, defaultDuration: { min: 5, max: 10 }, durations };
 }
