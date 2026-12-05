@@ -38,6 +38,7 @@ type Service = { code: string; name: string | null };
 type Draft = {
   generatedAt: string;
   source?: "his";
+  sourceServices?: Service[];
   visits: Visit[];
   settings: Settings;
   mode?: "auto" | "manual";
@@ -64,6 +65,7 @@ const originalTime = (value: string | null) => value && /^\d{12,14}$/.test(value
 function ScheduleDay({ date }: { date: string }) {
   const importInput = useRef<HTMLInputElement>(null);
   const hisFile = useRef<File | null>(null);
+  const pendingCustom = useRef<Settings | undefined>(undefined);
   const [form] = Form.useForm<FormValues>();
   const [services, setServices] = useState<Service[]>([]);
   const [serviceError, setServiceError] = useState("");
@@ -96,9 +98,9 @@ function ScheduleDay({ date }: { date: string }) {
         ? Object.entries(saved.durations).map(([code, range]) => ({ code, ...range }))
         : initial.entries;
       const ranges = new Map(savedEntries.map(({ code, min, max }) => [code, { min, max }]));
-      const xmlServices = serviceResponse.status === "fulfilled" && Array.isArray(serviceResponse.value.data)
+      const xmlServices = savedDraft?.sourceServices ?? (serviceResponse.status === "fulfilled" && Array.isArray(serviceResponse.value.data)
         ? serviceResponse.value.data
-        : null;
+        : null);
       setServices(xmlServices ?? []);
       setServiceStatus(xmlServices ? "ready" : "error");
       if (!xmlServices) {
@@ -144,15 +146,21 @@ function ScheduleDay({ date }: { date: string }) {
   }
 
   async function generate(values: FormValues) {
+    const settings = settingsFromForm(values);
+    if (!settings) return;
     if (draft?.source === "his") {
-      setError("Để xếp lại từ XML HIS, hãy dùng nút Xếp lại tự động hoặc chọn lại file HIS.");
+      if (hisFile.current) await importSchedule(hisFile.current, settings);
+      else {
+        pendingCustom.current = settings;
+        importInput.current?.click();
+      }
       return;
     }
-    const settings = settingsFromForm(values);
-    if (settings) await saveSchedule(settings);
+    await saveSchedule(settings);
   }
 
   async function generateAutomatic() {
+    pendingCustom.current = undefined;
     if (draft?.source === "his") {
       if (hisFile.current) await importSchedule(hisFile.current);
       else importInput.current?.click();
@@ -195,7 +203,7 @@ function ScheduleDay({ date }: { date: string }) {
     }
   }
 
-  async function importSchedule(file: File) {
+  async function importSchedule(file: File, custom?: Settings) {
     setError("");
     let header: string;
     try {
@@ -205,6 +213,10 @@ function ScheduleDay({ date }: { date: string }) {
       return;
     }
     const fromHis = /<GIAMDINHHS(?:\s|>)/i.test(header);
+    if (custom && !fromHis) {
+      setError("Chọn lại XML hồ sơ HIS để áp dụng thời lượng tùy chỉnh.");
+      return;
+    }
     if (file.size > (fromHis ? 50 * 1024 * 1024 : 12_000_000)) {
       setError(fromHis ? "File XML HIS vượt 50 MiB." : "File XML lịch dự kiến vượt 12 MB.");
       return;
@@ -217,11 +229,23 @@ function ScheduleDay({ date }: { date: string }) {
       if (fromHis) {
         payload.append("file", file);
         payload.append("suggestDeparture", String(suggestDeparture));
+        if (custom) payload.append("settings", JSON.stringify(custom));
       }
       const { data } = fromHis
         ? await apiClient.post<Draft>(`${url}/his`, payload, { timeout: 180_000 })
         : await apiClient.post<Draft>(`${url}/xml`, { xml: await file.text(), version: draft?.generatedAt ?? null });
       hisFile.current = fromHis ? file : null;
+      if (data.sourceServices) {
+        const settings = data.manualSettings ?? data.settings;
+        setServices(data.sourceServices);
+        setServiceStatus("ready");
+        setServiceError("");
+        form.setFieldsValue({
+          examMinutes: settings.examMinutes,
+          defaultDuration: settings.defaultDuration,
+          entries: data.sourceServices.map(({ code }) => ({ code, ...(settings.durations[code] ?? settings.defaultDuration) })),
+        });
+      }
       setDraft(data);
       setSelected(null);
     } catch (failure) {
@@ -266,14 +290,16 @@ function ScheduleDay({ date }: { date: string }) {
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
-              if (file) void importSchedule(file);
+              const custom = pendingCustom.current;
+              pendingCustom.current = undefined;
+              if (file) void importSchedule(file, custom);
             }}
           />
           {draft
-            ? <Popconfirm title="Thay bản lịch dự kiến đã lưu bằng file XML?" onConfirm={() => importInput.current?.click()} okText="Chọn file" cancelText="Hủy">
+            ? <Popconfirm title="Thay bản lịch dự kiến đã lưu bằng file XML?" onConfirm={() => { pendingCustom.current = undefined; importInput.current?.click(); }} okText="Chọn file" cancelText="Hủy">
                 <Button icon={<UploadOutlined />} disabled={loading || exporting}>Nhập XML HIS / lịch dự kiến</Button>
               </Popconfirm>
-            : <Button icon={<UploadOutlined />} disabled={loading || exporting} onClick={() => importInput.current?.click()}>Nhập XML HIS / lịch dự kiến</Button>}
+            : <Button icon={<UploadOutlined />} disabled={loading || exporting} onClick={() => { pendingCustom.current = undefined; importInput.current?.click(); }}>Nhập XML HIS / lịch dự kiến</Button>}
         </Space>
         <div style={{ marginTop: 8, color: "#64748b", fontSize: 12 }}>
           Xếp tự động dùng định mức iCheck. Lịch tùy chỉnh dùng số phút đã nhập; giờ thực hiện và kết quả gốc trong XML được ưu tiên khi có.

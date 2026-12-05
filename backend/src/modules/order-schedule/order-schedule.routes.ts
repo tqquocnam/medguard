@@ -16,6 +16,7 @@ import { automaticSettings } from "./order-schedule-presets.js";
 type Draft = {
   generatedAt: string;
   source?: "his";
+  sourceServices?: { code: string; name: string }[];
   settings: Settings;
   visits: ScheduledVisit[];
   mode?: "auto" | "manual";
@@ -147,7 +148,15 @@ router.post("/:date/his", (req, res, next) => {
 router.post(["/:date", "/:date/his"], async (req, res) => {
   const fromHis = Boolean(req.file);
   const auto = fromHis || req.body?.mode === "auto";
-  const suppliedAutoSettings = req.body?.settings;
+  let suppliedAutoSettings = req.body?.settings;
+  if (fromHis && suppliedAutoSettings !== undefined) {
+    try {
+      suppliedAutoSettings = JSON.parse(suppliedAutoSettings);
+    } catch {
+      res.status(400).json({ message: "Không đọc được thời lượng tùy chỉnh." });
+      return;
+    }
+  }
   if (auto && suppliedAutoSettings !== undefined && !isSettings(suppliedAutoSettings)) {
     res.status(400).json({ message: "Kiểm tra mã dịch vụ và thời lượng từ 1 đến 180 phút." });
     return;
@@ -246,6 +255,11 @@ router.post(["/:date", "/:date/his"], async (req, res) => {
     const draft: Draft = {
       generatedAt: new Date().toISOString(), settings, visits: scheduled, mode: auto ? "auto" : "manual", source: fromHis ? "his" : undefined,
     };
+    if (source) {
+      draft.sourceServices = [...new Map(source.orders.filter(({ kind }) => kind === "service")
+        .map(({ code, name }) => [code, { code, name }])).values()]
+        .sort((a, b) => a.name.localeCompare(b.name, "vi"));
+    }
     if (auto) {
       const existing = await client.query<{ draft: Draft }>(
         "SELECT draft FROM core.order_schedule_drafts WHERE branch_id = $1 AND payment_date = $2",
