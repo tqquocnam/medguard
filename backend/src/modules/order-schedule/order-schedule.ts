@@ -376,9 +376,8 @@ export function createSchedule(
         && !hasPendingBooking(key, minute)
         && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
 
-      const originalStart = order.kind === "exam" || order.kind === "service"
-        ? importedMinute(order.originalStart)
-        : null;
+      // Start the exam at the earliest available minute to leave room for its services.
+      const originalStart = order.kind === "service" ? importedMinute(order.originalStart) : null;
       const latestStart = deadline - length;
       const preferredStart = originalStart !== null && originalStart >= from && originalStart <= latestStart
         ? originalStart
