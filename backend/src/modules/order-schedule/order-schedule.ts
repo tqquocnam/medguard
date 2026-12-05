@@ -321,7 +321,7 @@ export function createSchedule(
     const pendingLabResults: { keys: string[]; minute: number }[] = [];
     const deadline = minutes(visit.departure);
     let cursor = Math.max(minutes(visit.arrival) + 1, earliestExam.get(visit.id) ?? 0);
-    let lastLabResult = cursor;
+    let lastClinicalEnd = cursor;
 
     function assignedStaff(order: Order, staff: string): string[] {
       const actors = [...new Set(staffCodes(staff))];
@@ -339,7 +339,11 @@ export function createSchedule(
       const machineKey = machine ? "machine:" + machine.toLowerCase() : null;
       const keys = machineKey ? [...staffKeys, machineKey] : staffKeys;
       const isOnShift = (minute: number) => schedules.every((schedule) => schedule[minute] === 1);
+      const hasPendingBooking = (key: string, minute: number) =>
+        pending.some((reservation) => reservation.key === key
+          && reservation.start <= minute && minute < reservation.end);
       const isFree = (key: string, minute: number) => !busy.get(key)?.[minute]
+        && !hasPendingBooking(key, minute)
         && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
 
       for (let start = from; start + length <= deadline; start++) {
@@ -406,8 +410,6 @@ export function createSchedule(
         previousExam = slot.start;
         return slot;
       });
-      let serviceCursor = Math.max(minutes(visit.arrival) + 1, examSlots[0].start + 1);
-
       function serviceReady(order: Order) {
         const doctorCodes = new Set(staffCodes(order.doctor));
         const matchingExam = examSlots.find((exam) =>
@@ -451,8 +453,8 @@ export function createSchedule(
         const [first] = group;
         if (!isLabTurnaround(first.code)) {
           const { min, max } = durationFor(first);
-          const slot = book(first, first.performer, draw(min, max + 1), Math.max(serviceCursor, serviceReady(first)));
-          serviceCursor = slot.end;
+          const slot = book(first, first.performer, draw(min, max + 1), serviceReady(first));
+          lastClinicalEnd = Math.max(lastClinicalEnd, slot.end);
           continue;
         }
 
@@ -473,8 +475,7 @@ export function createSchedule(
         // Keep result minutes distinct within the visit. Different visits
         // can share a result minute even when they use the same staff or machine.
         const minDuration = Math.max(...sorted.map(({ min }) => min));
-        const groupCursor = Math.max(serviceCursor, ...group.map(serviceReady));
-        let batchStart = groupCursor;
+        const groupCursor = Math.max(...group.map(serviceReady));
         let scheduled = false;
         for (let start = groupCursor; start + minDuration <= deadline && !scheduled; start++) {
           if (schedules.some((schedule) => schedule[start] !== 1)) continue;
@@ -490,7 +491,7 @@ export function createSchedule(
                 used.has(minute)
                 || pendingLabResults.some((result) => result.minute === minute)
                 || schedules.some((schedule) => schedule[minute] !== 1 && schedule[minute - 1] !== 1)
-                || resultKeys.some((key) => busy.get(key)?.[minute])
+                || resultKeys.some((key) => busy.get(key)?.[minute] || hasPendingBooking(key, minute))
               )) minute++;
               if (minute > end) return [];
               used.add(minute);
@@ -508,16 +509,14 @@ export function createSchedule(
             slots.push({ ...order, staff: order.performer, start, end: minute });
             pendingLabResults.push({ keys: resultKeys, minute });
           }
-          lastLabResult = Math.max(lastLabResult, ...resultMinutes);
+          lastClinicalEnd = Math.max(lastClinicalEnd, ...resultMinutes);
           // The patient can proceed to another independent service while results are pending.
-          batchStart = start;
           scheduled = true;
         }
         if (!scheduled) throw new Error(`Không đủ mốc trả kết quả riêng cho ${first.name} trước giờ ra`);
-        serviceCursor = batchStart + 1;
       }
 
-      cursor = Math.max(cursor, serviceCursor, lastLabResult);
+      cursor = Math.max(cursor, lastClinicalEnd);
       // Drugs ordered by the same doctor are displayed at a shared minute.
       const drugTimes = new Map<string, Slot>();
       for (const order of items.filter((item) => item.kind === "drug")) {
