@@ -3,7 +3,7 @@ import {
   Alert, Button, Card, Checkbox, DatePicker, Form, InputNumber, Modal, Popconfirm, Space, Table, Tag, Timeline,
 } from "antd";
 import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import apiClient from "../api/apiClient";
 
@@ -186,6 +186,17 @@ function ScheduleDay({ date }: { date: string }) {
 
   async function importSchedule(file: File) {
     setError("");
+    let header: string;
+    try {
+      header = await file.slice(0, 4096).text();
+    } catch {
+      setError("Không đọc được file XML đã chọn.");
+      return;
+    }
+    if (/<GIAMDINHHS(?:\s|>)/i.test(header)) {
+      setError("Đây là XML hồ sơ HIS. Hãy chọn XML Import để nhập hồ sơ trước khi xếp lịch.");
+      return;
+    }
     if (file.size > 12_000_000) {
       setError("File XML lịch dự kiến vượt 12 MB.");
       return;
@@ -226,6 +237,7 @@ function ScheduleDay({ date }: { date: string }) {
       )}
       <Card size="small" title="Xếp lịch dự kiến">
         <Space wrap>
+          <Link to="/xml-import">Nhập XML hồ sơ HIS</Link>
           {draft
             ? <Popconfirm title="Xếp lại lịch tự động theo định mức iCheck?" onConfirm={generateAutomatic} okText="Xếp lại" cancelText="Hủy">
                 <Button type="primary" loading={loading}>Xếp lại tự động</Button>

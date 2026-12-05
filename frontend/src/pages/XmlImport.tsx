@@ -125,6 +125,7 @@ export default function XmlImport() {
   const [canImport, setCanImport] = useState(false);
   const [importPercent, setImportPercent] = useState(0);
   const [importStatus, setImportStatus] = useState<ImportStatus>("idle");
+  const [schedulePaymentDate, setSchedulePaymentDate] = useState<string>();
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [caseFilter, setCaseFilter] = useState<CaseFilter>("all");
@@ -179,6 +180,7 @@ export default function XmlImport() {
 
     operationLock.current = true;
     resetAnalysis();
+    setSchedulePaymentDate(undefined);
     setAnalyzing(true);
 
     const formData = new FormData();
@@ -318,6 +320,7 @@ export default function XmlImport() {
           const paymentDate = await readXmlPaymentDate(file);
 
           setImportPaymentDate(paymentDate);
+          if (mounted.current) setSchedulePaymentDate(paymentDate || undefined);
 
           if (mounted.current && !paymentDate) {
             messageApi.warning(
@@ -657,6 +660,16 @@ export default function XmlImport() {
           </div>
         </div>
       </section>
+
+      {imported && !schedule && schedulePaymentDate && !busy && (
+        <Alert
+          className="mgxi-alert"
+          showIcon
+          type="success"
+          title={`Đã nhập hồ sơ ngày ${schedulePaymentDate.split("-").reverse().join("/")}`}
+          action={<Link to={`/order-schedule?date=${schedulePaymentDate}`}>Mở xếp lịch để xuất</Link>}
+        />
+      )}
 
       {schedule && !busy && (
         <Alert
