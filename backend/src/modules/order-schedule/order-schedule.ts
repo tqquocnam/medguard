@@ -379,13 +379,17 @@ export function createSchedule(
       const originalStart = order.kind === "exam" || order.kind === "service"
         ? importedMinute(order.originalStart)
         : null;
-      const candidateStarts = originalStart !== null && originalStart >= from && originalStart < deadline
-        ? [originalStart, ...Array.from({ length: Math.max(0, deadline - from) }, (_, offset) => from + offset)
-          .filter((start) => start !== originalStart)]
-        : Array.from({ length: Math.max(0, deadline - from) }, (_, offset) => from + offset);
+      const latestStart = deadline - length;
+      const preferredStart = originalStart !== null && originalStart >= from && originalStart <= latestStart
+        ? originalStart
+        : null;
+      const candidateStarts = Array.from({ length: Math.max(0, latestStart - from + 1) }, (_, offset) => from + offset);
+      if (preferredStart !== null && preferredStart !== from) {
+        candidateStarts.splice(preferredStart - from, 1);
+        candidateStarts.unshift(preferredStart);
+      }
 
       for (const start of candidateStarts) {
-        if (start + length > deadline) continue;
         const end = start + length;
         // A prescription is a timestamp. It may be recorded at the end
         // of a working interval, including when the visit ends there.
