@@ -4,7 +4,7 @@ import { requireBranch } from "../../config/branch-context.js";
 import { db } from "../../config/database.js";
 import {
   createAutomaticSchedule, createSchedule, minuteLabel, type Duration, type Order, type ScheduledVisit,
-  type Settings, type Shift, type Visit,
+  type Settings, type Shift, type Visit, type Slot,
 } from "./order-schedule.js";
 
 import { checkDraftSchedule } from "./order-schedule-check.js";
@@ -14,7 +14,7 @@ import { automaticSettings } from "./order-schedule-presets.js";
 type Draft = {
   generatedAt: string;
   settings: Settings;
-  visits: ScheduledVisit[];
+  visits: Array<ScheduledVisit & { departureProposal?: { departure: string; slots: Slot[] } }>;
   mode?: "auto" | "manual";
   manualSettings?: Settings;
 };
@@ -126,15 +126,36 @@ router.post("/:date", async (req, res) => {
       [branchId, [...new Set(visits.rows.map((visit) => visit.workDate))]],
     );
 
-    const scheduled: ScheduledVisit[] = [];
+    const scheduled: Draft["visits"] = [];
     for (const day of new Set(visits.rows.map((visit) => visit.workDate))) {
       const schedule = auto ? createAutomaticSchedule : createSchedule;
-      scheduled.push(...schedule(
-        visits.rows.filter((visit) => visit.workDate === day),
-        orders.rows,
-        shifts.rows.filter((shift) => shift.workDate === day),
-        settings,
-      ));
+      const dayShifts = shifts.rows.filter((shift) => shift.workDate === day);
+      const dayPlan: Draft["visits"] = schedule(
+        visits.rows.filter((visit) => visit.workDate === day), orders.rows, dayShifts, settings,
+      );
+      if (auto && req.body?.suggestDeparture === true) {
+        const originalVisits = new Map(visits.rows.map((visit) => [visit.id, visit]));
+        const reserved = dayPlan.filter(({ reason }) => !reason);
+        for (const visit of dayPlan) {
+          const original = originalVisits.get(visit.id);
+          if (!visit.reason || !original) continue;
+          const visitOrders = orders.rows.filter(({ visitId }) => visitId === visit.id);
+          const departure = Number(visit.departure.slice(0, 2)) * 60 + Number(visit.departure.slice(3, 5));
+          for (let minute = departure + 1; minute <= 19 * 60; minute++) {
+            const proposedDeparture = minuteLabel(minute) + ":00";
+            const [candidate] = createSchedule(
+              [{ ...original, departure: proposedDeparture }], visitOrders, dayShifts, settings,
+              (min) => min, reserved, undefined, false,
+            );
+            if (candidate.reason) continue;
+            if (checkDraftSchedule([...reserved, candidate]).issues.some(({ id }) => id === visit.id)) continue;
+            visit.departureProposal = { departure: proposedDeparture, slots: candidate.slots };
+            reserved.push(candidate);
+            break;
+          }
+        }
+      }
+      scheduled.push(...dayPlan);
     }
     const draft: Draft = {
       generatedAt: new Date().toISOString(), settings, visits: scheduled, mode: auto ? "auto" : "manual",
