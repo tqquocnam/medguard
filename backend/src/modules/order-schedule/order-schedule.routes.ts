@@ -4,7 +4,7 @@ import { requireBranch } from "../../config/branch-context.js";
 import { db } from "../../config/database.js";
 import {
   createAutomaticSchedule, createSchedule, minuteLabel, type Duration, type Order, type ScheduledVisit,
-  type Settings, type Shift, type Visit, type Slot,
+  type Settings, type Shift, type Visit,
 } from "./order-schedule.js";
 
 import { checkDraftSchedule } from "./order-schedule-check.js";
@@ -14,7 +14,7 @@ import { automaticSettings } from "./order-schedule-presets.js";
 type Draft = {
   generatedAt: string;
   settings: Settings;
-  visits: Array<ScheduledVisit & { departureProposal?: { departure: string; slots: Slot[] } }>;
+  visits: ScheduledVisit[];
   mode?: "auto" | "manual";
   manualSettings?: Settings;
 };
@@ -136,7 +136,7 @@ router.post("/:date", async (req, res) => {
       if (auto && req.body?.suggestDeparture === true) {
         const originalVisits = new Map(visits.rows.map((visit) => [visit.id, visit]));
         const reserved = dayPlan.filter(({ reason }) => !reason);
-        for (const visit of dayPlan) {
+        for (const [index, visit] of dayPlan.entries()) {
           const original = originalVisits.get(visit.id);
           if (!visit.reason || !original) continue;
           const visitOrders = orders.rows.filter(({ visitId }) => visitId === visit.id);
@@ -149,7 +149,7 @@ router.post("/:date", async (req, res) => {
             );
             if (candidate.reason) continue;
             if (checkDraftSchedule([...reserved, candidate]).issues.some(({ id }) => id === visit.id)) continue;
-            visit.departureProposal = { departure: proposedDeparture, slots: candidate.slots };
+            dayPlan[index] = { ...candidate, originalDeparture: original.departure };
             reserved.push(candidate);
             break;
           }
@@ -286,19 +286,24 @@ router.post(["/:date/xml", "/:date/xml/preview"], async (req, res) => {
   );
   const visitsByCode = new Map(source.rows.map((visit) => [visit.visitCode, visit]));
   const scheduled: ScheduledVisit[] = [];
-  for (const { visitCode, reason, slots } of transfer.visits) {
+  for (const { visitCode, reason, slots, adjustedDeparture } of transfer.visits) {
     const visit = visitsByCode.get(visitCode);
     if (!visit) {
       res.status(422).json({ message: "Có mã lượt trong XML chưa tồn tại trong hồ sơ ngoại trú của ngày đã chọn." });
       return;
     }
+    if (adjustedDeparture && (adjustedDeparture <= visit.departure || adjustedDeparture > "19:00:00")) {
+      res.status(422).json({ message: "Giờ ra dự kiến phải sau giờ ra gốc và không quá 19:00." });
+      return;
+    }
+    const departure = adjustedDeparture ?? visit.departure;
     if (slots.some(({ start, end }) =>
-      minuteLabel(start) + ":00" < visit.arrival || minuteLabel(end) + ":00" > visit.departure,
+      minuteLabel(start) + ":00" < visit.arrival || minuteLabel(end) + ":00" > departure,
     )) {
       res.status(422).json({ message: "Có lịch vượt giờ vào–ra hiện tại của hồ sơ. Vui lòng đối chiếu lại XML dự kiến." });
       return;
     }
-    scheduled.push({ ...visit, slots, reason });
+    scheduled.push({ ...visit, departure, originalDeparture: adjustedDeparture ? visit.departure : undefined, slots, reason });
   }
 
   const current = await getDraft(branch, date);

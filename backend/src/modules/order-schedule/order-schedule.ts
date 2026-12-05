@@ -40,7 +40,7 @@ export type Slot = {
   originalStart: string | null;
   originalResult: string | null;
 };
-export type ScheduledVisit = Visit & { slots: Slot[]; reason?: string };
+export type ScheduledVisit = Visit & { slots: Slot[]; reason?: string; originalDeparture?: string };
 export type Shift = { staffId: string; codes: string[]; start: string; end: string };
 
 export const minuteLabel = (minute: number) =>

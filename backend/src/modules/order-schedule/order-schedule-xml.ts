@@ -1,8 +1,8 @@
 import { XMLBuilder, XMLParser, XMLValidator } from "fast-xml-parser";
 import type { ScheduledVisit, Settings, Slot } from "./order-schedule.js";
 
-type TransferVisit = Pick<ScheduledVisit, "visitCode" | "reason" | "slots">;
-export type ScheduleTransfer = { date: string; branch: string; settings: Settings; visits: TransferVisit[] };
+type TransferVisit = Pick<ScheduledVisit, "visitCode" | "reason" | "slots"> & { adjustedDeparture?: string };
+export type ScheduleTransfer = { date: string; branch: string; settings: Settings; visits: Array<TransferVisit & Partial<Pick<ScheduledVisit, "departure" | "originalDeparture">>> };
 const validCode = /^[\w.-]{1,64}$/;
 const kinds = new Set(["exam", "indication", "service", "drug"]);
 const arrayTags = new Set(["duration", "visit", "slot"]);
@@ -21,9 +21,10 @@ export function writeScheduleXml(transfer: ScheduleTransfer): string {
         defaultMax: settings.defaultDuration.max,
         duration: Object.entries(settings.durations).map(([code, range]) => ({ code, ...range })),
       },
-      visit: visits.map(({ visitCode, reason, slots }) => ({
+      visit: visits.map(({ visitCode, reason, slots, departure, originalDeparture, adjustedDeparture }) => ({
         visitCode,
         reason: reason ?? "",
+        ...(originalDeparture || adjustedDeparture ? { adjustedDeparture: adjustedDeparture ?? departure } : {}),
         slot: slots.map(({ kind, code, name, doctor, staff, machine, start, end, originalOrder, originalStart, originalResult }) => ({
           kind, code, name, doctor, staff, machine, start, end,
           originalOrder: originalOrder ?? "", originalStart: originalStart ?? "", originalResult: originalResult ?? "",
@@ -106,7 +107,11 @@ export function readScheduleXml(xml: unknown): ScheduleTransfer {
     if (!Array.isArray(slots) || slots.length > 2000 || (!!reason === !!slots.length)) {
       throw new Error("Trạng thái hoặc danh sách bước trong lượt khám không hợp lệ.");
     }
-    return { visitCode, reason, slots: slots.map(readSlot) };
+    const adjustedDeparture = field(visit.adjustedDeparture ?? "", 8) || undefined;
+    if (adjustedDeparture && (reason || !/^(?:[01]\d|2[0-3]):[0-5]\d:00$/.test(adjustedDeparture))) {
+      throw new Error("Giờ ra dự kiến không hợp lệ.");
+    }
+    return { visitCode, reason, adjustedDeparture, slots: slots.map(readSlot) };
   });
   return {
     date: field(root.date, 10), branch: field(root.branch, 5), visits,

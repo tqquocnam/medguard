@@ -32,7 +32,7 @@ type Visit = {
   departure: string;
   slots: Slot[];
   reason?: string;
-  departureProposal?: { departure: string; slots: Slot[] };
+  originalDeparture?: string;
 };
 type Service = { code: string; name: string | null };
 type Draft = {
@@ -68,7 +68,7 @@ function ScheduleDay({ date }: { date: string }) {
   const [serviceStatus, setServiceStatus] = useState<"loading" | "ready" | "error">("loading");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [selected, setSelected] = useState<Visit | null>(null);
-  const [suggestDeparture, setSuggestDeparture] = useState(false);
+  const [suggestDeparture, setSuggestDeparture] = useState(true);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
@@ -255,7 +255,7 @@ function ScheduleDay({ date }: { date: string }) {
         </div>
         <div style={{ marginTop: 12 }}>
           <Checkbox checked={suggestDeparture} disabled={loading} onChange={(event) => setSuggestDeparture(event.target.checked)}>
-            Đề xuất giờ ra cho lượt chưa xếp (đến 19:00)
+            Tự điều chỉnh giờ ra dự kiến cho lượt chưa xếp (đến 19:00)
           </Checkbox>
         </div>
         <details style={{ marginTop: 16 }}>
@@ -318,21 +318,18 @@ function ScheduleDay({ date }: { date: string }) {
             { title: "Mã BN", dataIndex: "patientCode" },
             { title: "Họ và tên", dataIndex: "name", render: (value, visit) => <Button type="link" onClick={() => setSelected(visit)}>{value || visit.visitCode}</Button> },
             { title: "Ngày khám", dataIndex: "workDate" },
-            { title: "Giờ vào – ra gốc", render: (_, visit) => `${visit.arrival} – ${visit.departure}` },
-            { title: "Trạng thái", render: (_, visit) => visit.departureProposal
-              ? <Tag color="gold">Giờ ra đề xuất {visit.departureProposal.departure}</Tag>
+            { title: "Giờ vào – ra gốc", render: (_, visit) => `${visit.arrival} – ${visit.originalDeparture ?? visit.departure}` },
+            { title: "Trạng thái", render: (_, visit) => visit.originalDeparture
+              ? <Tag color="green">Đã xếp · Ra dự kiến {visit.departure}</Tag>
               : visit.reason || <Tag color="green">Đã xếp</Tag> },
           ]}
         />
       </Card>
       <Modal open={!!selected} title={`Lịch dự kiến · ${selected?.name || selected?.visitCode || ""}`} footer={null} onCancel={() => setSelected(null)} width={720}>
         {selected?.reason && <Alert type="warning" showIcon title={selected.reason} />}
-        {selected?.departureProposal && (
-          <Alert type="info" showIcon title={`Giờ ra đề xuất ${selected.departureProposal.departure} · Chờ duyệt`} />
-        )}
         {selected && <Timeline items={[
           { content: `${selected.arrival} · Đăng ký khám (giờ gốc)` },
-          ...(selected.departureProposal?.slots ?? selected.slots).map((slot) => ({
+          ...selected.slots.map((slot) => ({
             content: <div>
               <strong>{time(slot.start)}{slot.end !== slot.start && `–${time(slot.end)}`} · {labels[slot.kind]}</strong>
               <div>{slot.name} · {slot.code}</div>
@@ -342,8 +339,8 @@ function ScheduleDay({ date }: { date: string }) {
               {slot.kind === "service" && slot.originalResult && <div>Kết quả gốc {originalTime(slot.originalResult)}</div>}
             </div>,
           })),
-          { content: `${selected.departure} · Kết thúc lượt khám (giờ gốc)` },
-          ...(selected.departureProposal ? [{ content: `${selected.departureProposal.departure} · Kết thúc đề xuất` }] : []),
+          { content: `${selected.originalDeparture ?? selected.departure} · Kết thúc lượt khám (giờ gốc)` },
+          ...(selected.originalDeparture ? [{ content: `${selected.departure} · Kết thúc dự kiến` }] : []),
         ]} />}
       </Modal>
     </Space>
