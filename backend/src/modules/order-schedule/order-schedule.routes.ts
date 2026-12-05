@@ -70,7 +70,12 @@ router.use("/:date", (req, res, next) => {
 
 router.post("/:date", async (req, res) => {
   const auto = req.body?.mode === "auto";
-  const settings = auto ? automaticSettings() : req.body;
+  const suppliedAutoSettings = req.body?.settings;
+  if (auto && suppliedAutoSettings !== undefined && !isSettings(suppliedAutoSettings)) {
+    res.status(400).json({ message: "Kiểm tra mã dịch vụ và thời lượng từ 1 đến 180 phút." });
+    return;
+  }
+  const settings = auto ? (suppliedAutoSettings ?? automaticSettings()) : req.body;
   if (!isSettings(settings)) {
     res.status(400).json({ message: "Kiểm tra mã dịch vụ và thời lượng từ 1 đến 180 phút." });
     return;
@@ -140,7 +145,9 @@ router.post("/:date", async (req, res) => {
         [branchId, date],
       );
       const previous = existing.rows[0]?.draft;
-      draft.manualSettings = previous?.mode === "auto" ? previous.manualSettings : previous?.settings;
+      draft.manualSettings = isSettings(suppliedAutoSettings)
+        ? suppliedAutoSettings
+        : previous?.mode === "auto" ? previous.manualSettings : previous?.settings;
     }
     await client.query(
       `INSERT INTO core.order_schedule_drafts (branch_id, payment_date, draft)

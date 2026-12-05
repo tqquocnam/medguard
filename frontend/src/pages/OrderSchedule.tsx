@@ -127,19 +127,29 @@ function ScheduleDay({ date }: { date: string }) {
     setLoadAttempt((value) => value + 1);
   }
 
-  async function generate(values: FormValues) {
+  function settingsFromForm(values: FormValues): Settings | null {
     const entries = values.entries ?? [];
     const durations = Object.fromEntries(entries.map(({ code, min, max }) => [code.trim(), { min, max }]));
     if (Object.keys(durations).length !== entries.length || values.defaultDuration.min > values.defaultDuration.max
       || entries.some(({ min, max }) => min > max)) {
       setError("Mỗi mã dịch vụ chỉ nhập một lần. Số phút tối đa phải từ mức tối thiểu trở lên.");
-      return;
+      return null;
     }
 
-    await saveSchedule({ examMinutes: values.examMinutes, defaultDuration: values.defaultDuration, durations });
+    return { examMinutes: values.examMinutes, defaultDuration: values.defaultDuration, durations };
   }
 
-  async function saveSchedule(settings: Settings | { mode: "auto" }) {
+  async function generate(values: FormValues) {
+    const settings = settingsFromForm(values);
+    if (settings) await saveSchedule(settings);
+  }
+
+  async function generateAutomatic() {
+    const settings = settingsFromForm(form.getFieldsValue(true));
+    if (settings) await saveSchedule({ mode: "auto", settings });
+  }
+
+  async function saveSchedule(settings: Settings | { mode: "auto"; settings?: Settings }) {
     setLoading(true);
     setError("");
     try {
@@ -216,10 +226,10 @@ function ScheduleDay({ date }: { date: string }) {
       <Card size="small" title="Xếp lịch dự kiến">
         <Space wrap>
           {draft
-            ? <Popconfirm title="Xếp lại lịch tự động cho ngày này?" onConfirm={() => saveSchedule({ mode: "auto" })} okText="Xếp lại" cancelText="Hủy">
+            ? <Popconfirm title="Xếp lại lịch tự động theo thời lượng đang cài?" onConfirm={generateAutomatic} okText="Xếp lại" cancelText="Hủy">
                 <Button type="primary" loading={loading}>Xếp lại tự động</Button>
               </Popconfirm>
-            : <Button type="primary" loading={loading} onClick={() => saveSchedule({ mode: "auto" })}>Xếp lịch tự động</Button>}
+            : <Button type="primary" loading={loading} onClick={generateAutomatic}>Xếp lịch tự động</Button>}
           <Button icon={<DownloadOutlined />} disabled={!draft || loading || exporting} onClick={() => exportSchedule("excel")}>Xuất Excel dự kiến</Button>
           <Button icon={<DownloadOutlined />} disabled={!draft || loading || exporting} onClick={() => exportSchedule("xml")}>Xuất XML dự kiến</Button>
           <input
