@@ -85,6 +85,20 @@ function minutes(value: string) {
   return hour * 60 + minute;
 }
 
+function importedMinute(value: string | null) {
+  const raw = value?.trim() ?? "";
+  const compact = raw.match(/^\d{8}(\d{2})(\d{2})/);
+  if (compact) return Number(compact[1]) * 60 + Number(compact[2]);
+  const clock = raw.match(/^(\d{1,2}):(\d{2})/);
+  return clock ? Number(clock[1]) * 60 + Number(clock[2]) : null;
+}
+
+function importedDuration(order: Order) {
+  const start = importedMinute(order.originalStart);
+  const end = importedMinute(order.originalResult);
+  return start !== null && end !== null && end > start ? end - start : null;
+}
+
 export function createAutomaticSchedule(
   visits: Visit[],
   orders: Order[],
@@ -362,7 +376,14 @@ export function createSchedule(
         && !hasPendingBooking(key, minute)
         && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
 
-      for (let start = from; start + length <= deadline; start++) {
+      const originalStart = order.kind === "service" ? importedMinute(order.originalStart) : null;
+      const candidateStarts = originalStart !== null && originalStart >= from && originalStart < deadline
+        ? [originalStart, ...Array.from({ length: Math.max(0, deadline - from) }, (_, offset) => from + offset)
+          .filter((start) => start !== originalStart)]
+        : Array.from({ length: Math.max(0, deadline - from) }, (_, offset) => from + offset);
+
+      for (const start of candidateStarts) {
+        if (start + length > deadline) continue;
         const end = start + length;
         // A prescription is a timestamp. It may be recorded at the end
         // of a working interval, including when the visit ends there.
@@ -443,7 +464,12 @@ export function createSchedule(
         const exam = matching.slice().reverse().find((entry) =>
           entry.originalOrder && order.originalOrder && entry.originalOrder <= order.originalOrder,
         ) ?? matching[0];
-        slots.push({ ...order, kind: "indication", staff: exam.staff, machine: "", start: exam.start, end: exam.start });
+        const recordedOrder = importedMinute(order.originalOrder);
+        const orderMinute = recordedOrder !== null
+          && recordedOrder >= minutes(visit.arrival) && recordedOrder < deadline
+          ? recordedOrder
+          : exam.start;
+        slots.push({ ...order, kind: "indication", staff: exam.staff, machine: "", start: orderMinute, end: orderMinute });
       }
 
       function durationFor(order: Order) {
@@ -469,7 +495,24 @@ export function createSchedule(
         const [first] = group;
         if (!isLabTurnaround(first.code)) {
           const { min, max } = durationFor(first);
-          const slot = book(first, first.performer, draw(min, max + 1), serviceReady(first));
+          const preferredLength = importedDuration(first);
+          const lengths = [...new Set([
+            ...(preferredLength !== null && preferredLength >= min && preferredLength <= max
+              ? [preferredLength]
+              : []),
+            ...Array.from({ length: Math.max(0, max - min + 1) }, (_, offset) => max - offset),
+          ])];
+          let slot: Slot | null = null;
+          let lastError: unknown;
+          for (const length of lengths) {
+            try {
+              slot = book(first, first.performer, length, serviceReady(first));
+              break;
+            } catch (error) {
+              lastError = error;
+            }
+          }
+          if (!slot) throw lastError ?? new Error(`Không xếp được ${first.name}`);
           lastClinicalEnd = Math.max(lastClinicalEnd, slot.end);
           continue;
         }
