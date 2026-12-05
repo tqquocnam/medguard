@@ -154,10 +154,29 @@ export function createAutomaticSchedule(
       .flatMap(({ doctor }) => staffCodes(doctor)));
     const firstMinute = minutes(visit.arrival) + 1;
     const deadline = minutes(visit.departure);
-    const blockers = best.filter((entry) => !entry.reason && entry.slots.some((slot) =>
-      slot.kind === "exam" && slot.start < deadline && slot.end > firstMinute
-      && staffCodes(slot.staff).some((code) => doctors.has(code)),
-    )).sort((a, b) => {
+    const targetStaff = new Set(visitOrders
+      .filter(({ kind }) => kind === "service")
+      .flatMap(({ performer }) => staffCodes(performer)));
+    const targetMachines = new Set(visitOrders
+      .filter(({ kind }) => kind === "service")
+      .map(({ machine }) => machine.trim().toLowerCase())
+      .filter(Boolean));
+    const sharesProcedureResource = (entry: ScheduledVisit) => entry.slots.some((slot) =>
+      slot.kind === "service" && !isLabTurnaround(slot.code)
+      && (staffCodes(slot.staff).some((code) => targetStaff.has(code))
+        || (!!slot.machine && targetMachines.has(slot.machine.trim().toLowerCase()))),
+    );
+    const blockers = best.filter((entry) => !entry.reason && entry.slots.some((slot) => {
+      if (slot.start >= deadline || slot.end <= firstMinute) return false;
+      if (slot.kind === "exam") {
+        return staffCodes(slot.staff).some((code) => doctors.has(code));
+      }
+      if (slot.kind !== "service" || isLabTurnaround(slot.code)) return false;
+      return staffCodes(slot.staff).some((code) => targetStaff.has(code))
+        || (!!slot.machine && targetMachines.has(slot.machine.trim().toLowerCase()));
+    })).sort((a, b) => {
+      const resourcePriority = Number(sharesProcedureResource(b)) - Number(sharesProcedureResource(a));
+      if (resourcePriority) return resourcePriority;
       const slack = (entry: ScheduledVisit) => minutes(entry.departure) - Math.max(...entry.slots.map(({ end }) => end));
       return slack(b) - slack(a);
     });
@@ -200,7 +219,7 @@ export function createAutomaticSchedule(
       return false;
     }
 
-    if (blockers.slice(0, 10).some((blocker) => tryLocalMove([blocker]))) continue;
+    if (blockers.slice(0, 12).some((blocker) => tryLocalMove([blocker]))) continue;
     if (unresolved.size > 3) continue;
 
     // With only a few visits remaining, also try moving two neighboring
