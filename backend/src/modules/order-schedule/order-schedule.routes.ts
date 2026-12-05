@@ -28,17 +28,6 @@ function scheduledDateTime(date: string, minute: number): string {
   return `${day}/${month}/${year} ${minuteLabel(minute)}`;
 }
 
-function sourceDateTime(value: string | null, fallbackDate: string, fallbackMinute: number): string {
-  const raw = value?.trim() ?? "";
-  const compact = raw.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(?:\d{2})?$/);
-  if (compact) return `${compact[3]}/${compact[2]}/${compact[1]} ${compact[4]}:${compact[5]}`;
-  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::\d{2})?/);
-  if (iso) return `${iso[3]}/${iso[2]}/${iso[1]} ${iso[4]}:${iso[5]}`;
-  const local = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/);
-  if (local) return `${local[1]}/${local[2]}/${local[3]} ${local[4]}:${local[5]}`;
-  return scheduledDateTime(fallbackDate, fallbackMinute);
-}
-
 function isDuration(value: unknown): value is Duration {
   if (typeof value !== "object" || value === null) return false;
   const { min, max } = value as Duration;
@@ -472,13 +461,13 @@ router.get("/:date/excel", async (req, res) => {
     sheet.getColumn(index + 1).width = width;
   });
   for (const visit of draft.visits) {
-    const common = (slot: ScheduledVisit["slots"][number], order: number, staff: string, start: number, end: number) => ([
+    const common = (slot: ScheduledVisit["slots"][number], order: number, staff: string, start: number, end: number, orderedAt = start) => ([
       visit.visitCode,
       visit.patientCode ?? "",
       visit.name ?? "",
       slot.doctor || slot.staff,
       order,
-      sourceDateTime(slot.originalOrder, visit.workDate, start),
+      scheduledDateTime(visit.workDate, orderedAt),
       staff,
       slot.code,
       slot.name,
@@ -493,11 +482,15 @@ router.get("/:date/excel", async (req, res) => {
         sheet.addRow(common(slot, 1, slot.staff, slot.start, slot.start));
       } else if (slot.kind === "service") {
         // Match the iCheck layout: one row for the order and one for its execution.
-        sheet.addRow(common(slot, 2, slot.doctor || slot.staff, slot.start, slot.start));
-        sheet.addRow(common(slot, 3, slot.staff, slot.start, slot.end));
+        const indication = visit.slots.find((entry) => entry.kind === "indication"
+          && entry.code === slot.code && entry.doctor === slot.doctor && entry.originalOrder === slot.originalOrder
+          && entry.originalStart === slot.originalStart && entry.originalResult === slot.originalResult);
+        const orderedAt = indication?.start ?? slot.start;
+        sheet.addRow(common(slot, 2, slot.doctor || slot.staff, orderedAt, orderedAt));
+        sheet.addRow(common(slot, 3, slot.staff, slot.start, slot.end, orderedAt));
         if (slot.code === "21.0014.1778") {
           // The ECG read is recorded as a point when the 15-minute performance ends.
-          sheet.addRow(common(slot, 3, slot.doctor || slot.staff, slot.end, slot.end));
+          sheet.addRow(common(slot, 3, slot.doctor || slot.staff, slot.end, slot.end, orderedAt));
         }
       } else {
         sheet.addRow(common(slot, 4, slot.staff, slot.start, slot.end));
