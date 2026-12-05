@@ -292,6 +292,30 @@ export function createAutomaticSchedule(
       return false;
     }
 
+    // Free the original exam and ECG windows together. Moving just one booking
+    // can leave the first exam too late even when the ECG machine is free.
+    if (ecgOrders.length && failedService?.code === ECG_CODE) {
+      const sourceWindows = visitOrders.flatMap((order) => {
+        if (order.kind !== "exam" && order.code !== ECG_CODE) return [];
+        const start = importedMinute(order.originalStart ?? order.originalOrder);
+        const duration = order.kind === "exam" ? (importedDuration(order) ?? settings.examMinutes) : 15;
+        if (start === null || start < firstMinute || start + duration > deadline) return [];
+        return [{
+          start,
+          end: start + Math.max(1, duration),
+          staff: new Set(staffCodes(order.kind === "exam" ? order.doctor : order.performer)),
+          machine: order.kind === "exam" ? "" : order.machine.trim().toLowerCase(),
+        }];
+      });
+      const sourceBlockers = best.filter((entry) => !entry.reason && entry.slots.some((slot) =>
+        (slot.kind === "exam" || (slot.kind === "service" && !isLabTurnaround(slot.code)))
+        && sourceWindows.some((window) => slot.start < window.end && slot.end > window.start
+          && (staffCodes(slot.staff).some((code) => window.staff.has(code))
+            || (window.machine && window.machine === slot.machine.trim().toLowerCase()))),
+      ));
+      if (sourceBlockers.length <= 8 && tryLocalMove(sourceBlockers)) continue;
+    }
+
     if (blockers.slice(0, 12).some((blocker) => tryLocalMove([blocker]))) continue;
     if (unresolved.size > 3) continue;
 
@@ -384,7 +408,9 @@ export function createSchedule(
 
   return visits.map((visit) => {
     const items = ordersByVisit.get(visit.id) ?? [];
-    const exams = items.filter((order) => order.kind === "exam");
+    const exams = items.filter((order) => order.kind === "exam").sort((a, b) =>
+      (importedMinute(a.originalOrder) ?? 1440) - (importedMinute(b.originalOrder) ?? 1440),
+    );
     const slots: Slot[] = [];
     const pending: { key: string; start: number; end: number }[] = [];
     const pendingLabResults: { keys: string[]; minute: number }[] = [];
