@@ -37,7 +37,12 @@ export function checkDraftSchedule(visits: ScheduledVisit[]) {
       }
       if (kind === "drug" && start < lastClinicalEnd) report(visit, `${name}: kê thuốc trước khi hoàn tất khám hoặc cận lâm sàng.`);
       if (kind === "service" && exams[0]) {
-        const orderingExam = findOrderingExam(exams, { ...slot, doctor: slot.doctor ?? "" }) ?? exams[0];
+        const indication = visit.slots.find((entry) => entry.kind === "indication"
+          && entry.code === code && entry.doctor === slot.doctor && entry.originalOrder === slot.originalOrder);
+        const orderingExam = findOrderingExam(exams, {
+          originalOrder: slot.originalOrder,
+          doctor: indication?.staff ?? slot.doctor ?? "",
+        }) ?? exams[0];
         if (start < orderingExam.start) report(visit, `${name}: thực hiện trước khi bắt đầu công khám.`);
       }
       if (kind === "service" && code === "21.0014.1778" && end - start < 15) {

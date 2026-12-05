@@ -99,9 +99,12 @@ function importedDuration(order: Order) {
   return start !== null && end !== null && end >= start ? end - start : null;
 }
 
-export function findOrderingExam(exams: Slot[], order: Pick<Order, "doctor" | "originalOrder">) {
-  const codes = new Set(staffCodes(order.doctor));
-  const matching = exams.filter(({ staff }) => staffCodes(staff).some((code) => codes.has(code)));
+export function findOrderingExam(
+  exams: Slot[], order: Pick<Order, "doctor" | "originalOrder">, staffByCode?: ReadonlyMap<string, string>,
+) {
+  const identity = (code: string) => staffByCode?.get(code) ?? code;
+  const codes = new Set(staffCodes(order.doctor).map(identity));
+  const matching = exams.filter(({ staff }) => staffCodes(staff).some((code) => codes.has(identity(code))));
   const orderedAt = importedMinute(order.originalOrder);
   let selected: Slot | undefined;
   let latest = -1;
@@ -521,12 +524,15 @@ export function createSchedule(
         return slot;
       });
       function serviceReady(order: Order) {
-        return (findOrderingExam(examSlots, order) ?? examSlots[0]).start + 1;
+        return (findOrderingExam(examSlots, order, staffByCode) ?? examSlots[0]).start + 1;
       }
 
       function addIndication(order: Order) {
-        const exam = findOrderingExam(examSlots, order);
-        if (!exam) throw new Error(`Chưa ghép được bác sĩ chỉ định cho ${order.name}`);
+        const exam = findOrderingExam(examSlots, order, staffByCode);
+        if (!exam) {
+          const examStaff = examSlots.map(({ staff }) => staff).join("; ");
+          throw new Error(`Chưa ghép được bác sĩ chỉ định cho ${order.name}. Mã chỉ định: ${order.doctor || "thiếu"}; mã công khám: ${examStaff}.`);
+        }
         const orderMinute = exam.start;
         slots.push({ ...order, kind: "indication", staff: exam.staff, machine: "", start: orderMinute, end: orderMinute });
       }

@@ -138,7 +138,7 @@ router.post("/:date", async (req, res) => {
         const reserved = dayPlan.filter(({ reason }) => !reason);
         for (const [index, visit] of dayPlan.entries()) {
           const original = originalVisits.get(visit.id);
-          if (!visit.reason || !original) continue;
+          if (!visit.reason || !original || visit.reason.startsWith("Chưa ghép được bác sĩ chỉ định")) continue;
           const visitOrders = orders.rows.filter(({ visitId }) => visitId === visit.id);
           const departure = Number(visit.departure.slice(0, 2)) * 60 + Number(visit.departure.slice(3, 5));
           for (let minute = departure + 1; minute <= 19 * 60; minute++) {
