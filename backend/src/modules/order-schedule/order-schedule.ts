@@ -332,7 +332,7 @@ export function createSchedule(
       return keys as string[];
     }
 
-    function book(order: Order, staff: string, length: number) {
+    function book(order: Order, staff: string, length: number, from = cursor) {
       const staffKeys = assignedStaff(order, staff);
       const schedules = staffKeys.map((key) => availability.get(key!)!);
       const machine = order.kind === "service" ? order.machine : "";
@@ -342,7 +342,7 @@ export function createSchedule(
       const isFree = (key: string, minute: number) => !busy.get(key)?.[minute]
         && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
 
-      for (let start = cursor; start + length <= deadline; start++) {
+      for (let start = from; start + length <= deadline; start++) {
         const end = start + length;
         // A prescription is a timestamp. It may be recorded at the end
         // of a working interval, including when the visit ends there.
@@ -359,21 +359,21 @@ export function createSchedule(
         }
         const slot = { ...order, staff, machine, start, end };
         slots.push(slot);
-        cursor = end;
+        if (order.kind !== "service") cursor = end;
         return slot;
       }
       function longestRun(canUse: (minute: number) => boolean) {
         let longest = 0;
         let consecutive = 0;
-        for (let minute = cursor; minute < deadline; minute++) {
+        for (let minute = from; minute < deadline; minute++) {
           consecutive = canUse(minute) ? consecutive + 1 : 0;
           longest = Math.max(longest, consecutive);
         }
         return longest;
       }
 
-      const window = `${minuteLabel(cursor)}–${minuteLabel(deadline)}`;
-      if (length > 0 && cursor >= deadline) {
+      const window = `${minuteLabel(from)}–${minuteLabel(deadline)}`;
+      if (length > 0 && from >= deadline) {
         throw new Error(
           `${order.name} cần ${length} phút. Bước trước kết thúc lúc ${minuteLabel(cursor)}, `
           + `không còn thời gian trước giờ ra ${minuteLabel(deadline)}.`,
@@ -406,6 +406,15 @@ export function createSchedule(
         previousExam = slot.start;
         return slot;
       });
+      let serviceCursor = Math.max(minutes(visit.arrival) + 1, examSlots[0].start + 1);
+
+      function serviceReady(order: Order) {
+        const doctorCodes = new Set(staffCodes(order.doctor));
+        const matchingExam = examSlots.find((exam) =>
+          staffCodes(exam.staff).some((code) => doctorCodes.has(code)),
+        );
+        return (matchingExam ?? examSlots[0]).start + 1;
+      }
 
       function addIndication(order: Order) {
         // Use the most recent original exam of the ordering doctor when possible.
@@ -442,7 +451,8 @@ export function createSchedule(
         const [first] = group;
         if (!isLabTurnaround(first.code)) {
           const { min, max } = durationFor(first);
-          book(first, first.performer, draw(min, max + 1));
+          const slot = book(first, first.performer, draw(min, max + 1), Math.max(serviceCursor, serviceReady(first)));
+          serviceCursor = slot.end;
           continue;
         }
 
@@ -463,8 +473,10 @@ export function createSchedule(
         // Keep result minutes distinct within the visit. Different visits
         // can share a result minute even when they use the same staff or machine.
         const minDuration = Math.max(...sorted.map(({ min }) => min));
+        const groupCursor = Math.max(serviceCursor, ...group.map(serviceReady));
+        let batchStart = groupCursor;
         let scheduled = false;
-        for (let start = cursor; start + minDuration <= deadline && !scheduled; start++) {
+        for (let start = groupCursor; start + minDuration <= deadline && !scheduled; start++) {
           if (schedules.some((schedule) => schedule[start] !== 1)) continue;
           const offset = Math.min(...sorted.map(({ min, max }) => max - min));
           const randomDelay = draw(0, offset + 1);
@@ -498,13 +510,14 @@ export function createSchedule(
           }
           lastLabResult = Math.max(lastLabResult, ...resultMinutes);
           // The patient can proceed to another independent service while results are pending.
-          cursor = start + 1;
+          batchStart = start;
           scheduled = true;
         }
         if (!scheduled) throw new Error(`Không đủ mốc trả kết quả riêng cho ${first.name} trước giờ ra`);
+        serviceCursor = batchStart + 1;
       }
 
-      cursor = Math.max(cursor, lastLabResult);
+      cursor = Math.max(cursor, serviceCursor, lastLabResult);
       // Drugs ordered by the same doctor are displayed at a shared minute.
       const drugTimes = new Map<string, Slot>();
       for (const order of items.filter((item) => item.kind === "drug")) {
