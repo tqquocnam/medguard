@@ -42,8 +42,9 @@ export function checkDraftSchedule(visits: ScheduledVisit[]) {
         const orderingExam = findOrderingExam(exams, {
           originalOrder: slot.originalOrder,
           doctor: indication?.staff ?? slot.doctor ?? "",
-        }) ?? exams[0];
-        if (start < orderingExam.start) report(visit, `${name}: thực hiện trước khi bắt đầu công khám.`);
+        });
+        if (indication && start < indication.start) report(visit, `${name}: thực hiện trước giờ y lệnh.`);
+        if (orderingExam && start < orderingExam.start) report(visit, `${name}: thực hiện trước khi bắt đầu công khám.`);
       }
       if (kind === "service" && code === "21.0014.1778" && end - start < 15) {
         report(visit, "Điện tim thường dưới 15 phút.");

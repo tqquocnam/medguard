@@ -523,18 +523,31 @@ export function createSchedule(
         previousExam = slot.start;
         return slot;
       });
+      function indicationTime(order: Order) {
+        const exam = findOrderingExam(examSlots, order, staffByCode);
+        if (exam) return { staff: exam.staff, minute: exam.start };
+
+        // A different clinician can order a service independently of the exam.
+        const raw = order.originalOrder?.trim() ?? "";
+        const minute = importedMinute(raw);
+        if (!/^\d{12}(?:\d{2})?$/.test(raw) || raw.slice(0, 8) !== visit.workDate.replaceAll("-", "")
+          || Number(raw.slice(8, 10)) >= 24 || Number(raw.slice(10, 12)) >= 60
+          || minute === null || minuteLabel(minute) + ":00" < visit.arrival || minute >= deadline) {
+          throw new Error(`Giờ y lệnh gốc không hợp lệ cho ${order.name} (bác sĩ ${order.doctor || "thiếu mã"}).`);
+        }
+        if (assignedStaff(order, order.doctor).some((key) => availability.get(key)?.[minute] !== 1)) {
+          throw new Error(`Bác sĩ chỉ định ${order.doctor} ngoài ca trực lúc ${minuteLabel(minute)}.`);
+        }
+        return { staff: order.doctor, minute };
+      }
+
       function serviceReady(order: Order) {
-        return (findOrderingExam(examSlots, order, staffByCode) ?? examSlots[0]).start + 1;
+        return indicationTime(order).minute + 1;
       }
 
       function addIndication(order: Order) {
-        const exam = findOrderingExam(examSlots, order, staffByCode);
-        if (!exam) {
-          const examStaff = examSlots.map(({ staff }) => staff).join("; ");
-          throw new Error(`Chưa ghép được bác sĩ chỉ định cho ${order.name}. Mã chỉ định: ${order.doctor || "thiếu"}; mã công khám: ${examStaff}.`);
-        }
-        const orderMinute = exam.start;
-        slots.push({ ...order, kind: "indication", staff: exam.staff, machine: "", start: orderMinute, end: orderMinute });
+        const { staff, minute } = indicationTime(order);
+        slots.push({ ...order, kind: "indication", staff, machine: "", start: minute, end: minute });
       }
 
       function durationFor(order: Order) {
