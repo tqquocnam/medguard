@@ -96,7 +96,7 @@ function importedMinute(value: string | null) {
 function importedDuration(order: Order) {
   const start = importedMinute(order.originalStart);
   const end = importedMinute(order.originalResult);
-  return start !== null && end !== null && end > start ? end - start : null;
+  return start !== null && end !== null && end >= start ? end - start : null;
 }
 
 export function createAutomaticSchedule(
@@ -376,7 +376,9 @@ export function createSchedule(
         && !hasPendingBooking(key, minute)
         && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
 
-      const originalStart = order.kind === "service" ? importedMinute(order.originalStart) : null;
+      const originalStart = order.kind === "exam" || order.kind === "service"
+        ? importedMinute(order.originalStart)
+        : null;
       const candidateStarts = originalStart !== null && originalStart >= from && originalStart < deadline
         ? [originalStart, ...Array.from({ length: Math.max(0, deadline - from) }, (_, offset) => from + offset)
           .filter((start) => start !== originalStart)]
@@ -443,7 +445,8 @@ export function createSchedule(
       let previousExam = -1;
       const examSlots = exams.map((order) => {
         if (previousExam >= 0) cursor = Math.max(cursor, previousExam + 5);
-        const slot = book(order, order.doctor, settings.examMinutes);
+        const actualDuration = importedDuration(order);
+        const slot = book(order, order.doctor, actualDuration ?? settings.examMinutes);
         previousExam = slot.start;
         return slot;
       });
@@ -495,7 +498,8 @@ export function createSchedule(
         const [first] = group;
         if (!isLabTurnaround(first.code)) {
           const { min, max } = durationFor(first);
-          const preferredLength = importedDuration(first);
+          const actualLength = importedDuration(first);
+          const preferredLength = actualLength !== null && actualLength > 0 ? actualLength : null;
           const lengths = [...new Set([
             ...(preferredLength !== null && preferredLength >= min && preferredLength <= max
               ? [preferredLength]

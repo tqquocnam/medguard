@@ -50,7 +50,7 @@ const labels = {
 };
 const initial: FormValues = {
   examMinutes: 5,
-  defaultDuration: { min: 5, max: 5 },
+  defaultDuration: { min: 5, max: 10 },
   entries: [{ code: "18.0015.0001", min: 2, max: 6 }],
 };
 const time = (minute: number) =>
@@ -145,8 +145,7 @@ function ScheduleDay({ date }: { date: string }) {
   }
 
   async function generateAutomatic() {
-    const settings = settingsFromForm(form.getFieldsValue(true));
-    if (settings) await saveSchedule({ mode: "auto", settings });
+    await saveSchedule({ mode: "auto" });
   }
 
   async function saveSchedule(settings: Settings | { mode: "auto"; settings?: Settings }) {
@@ -226,7 +225,7 @@ function ScheduleDay({ date }: { date: string }) {
       <Card size="small" title="Xếp lịch dự kiến">
         <Space wrap>
           {draft
-            ? <Popconfirm title="Xếp lại lịch tự động theo thời lượng đang cài?" onConfirm={generateAutomatic} okText="Xếp lại" cancelText="Hủy">
+            ? <Popconfirm title="Xếp lại lịch tự động theo định mức iCheck?" onConfirm={generateAutomatic} okText="Xếp lại" cancelText="Hủy">
                 <Button type="primary" loading={loading}>Xếp lại tự động</Button>
               </Popconfirm>
             : <Button type="primary" loading={loading} onClick={generateAutomatic}>Xếp lịch tự động</Button>}
@@ -249,6 +248,9 @@ function ScheduleDay({ date }: { date: string }) {
               </Popconfirm>
             : <Button icon={<UploadOutlined />} disabled={loading || exporting} onClick={() => importInput.current?.click()}>Nhập XML dự kiến</Button>}
         </Space>
+        <div style={{ marginTop: 8, color: "#64748b", fontSize: 12 }}>
+          Xếp tự động dùng định mức iCheck. Lịch tùy chỉnh dùng số phút đã nhập; giờ thực hiện và kết quả gốc trong XML được ưu tiên khi có.
+        </div>
         <details style={{ marginTop: 16 }}>
           <summary style={{ cursor: "pointer" }}>Tùy chỉnh thời lượng</summary>
           <Form form={form} layout="vertical" initialValues={initial} onFinish={generate} disabled={loading}>
