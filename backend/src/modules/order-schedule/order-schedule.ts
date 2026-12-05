@@ -120,8 +120,13 @@ export function createAutomaticSchedule(
 
   // Only accept an improvement to the complete schedule. Each attempt
   // reserves resources from scratch with the same deadlines and shifts.
-  function tryOrder(orderedVisits: Visit[], durationDraw = compactDraw, candidateOrders = bestOrders) {
-    const candidate = createSchedule(orderedVisits, candidateOrders, shifts, settings, durationDraw);
+  function tryOrder(
+    orderedVisits: Visit[], durationDraw = compactDraw, candidateOrders = bestOrders,
+    preferOriginalServiceStart = true,
+  ) {
+    const candidate = createSchedule(
+      orderedVisits, candidateOrders, shifts, settings, durationDraw, [], undefined, preferOriginalServiceStart,
+    );
     const candidateCount = count(candidate);
     if (candidateCount <= bestCount) return;
     best = candidate;
@@ -133,6 +138,13 @@ export function createAutomaticSchedule(
   tryOrder(deadlineFirst, draw);
   if (bestCount < visits.length) tryOrder(deadlineFirst);
   if (bestCount < visits.length) tryOrder(visits);
+
+  if (bestCount < visits.length) {
+    const ecgFirst = [...orders.filter(({ kind, code }) => kind === "service" && code === ECG_CODE),
+      ...orders.filter(({ kind, code }) => kind !== "service" || code !== ECG_CODE)];
+    tryOrder(deadlineFirst, compactDraw, ecgFirst, false);
+    if (bestCount < visits.length) tryOrder(visits, compactDraw, ecgFirst, false);
+  }
 
   const unresolved = new Set(best.filter(({ reason }) => reason).map(({ id }) => id));
   const retryVisits = deadlineFirst.filter(({ id }) => unresolved.has(id)).slice(0, 6);
@@ -302,6 +314,7 @@ export function createSchedule(
   draw: (min: number, max: number) => number = randomInt,
   fixedVisits: ScheduledVisit[] = [],
   earliestExam = new Map<string, number>(),
+  preferOriginalServiceStart = true,
 ): ScheduledVisit[] {
   const ordersByVisit = new Map<string, Order[]>();
   for (const order of orders) {
@@ -377,7 +390,9 @@ export function createSchedule(
         && !pendingLabResults.some((result) => result.minute === minute && result.keys.includes(key));
 
       // Start the exam at the earliest available minute to leave room for its services.
-      const originalStart = order.kind === "service" ? importedMinute(order.originalStart) : null;
+      const originalStart = preferOriginalServiceStart && order.kind === "service"
+        ? importedMinute(order.originalStart)
+        : null;
       const latestStart = deadline - length;
       const preferredStart = originalStart !== null && originalStart >= from && originalStart <= latestStart
         ? originalStart
