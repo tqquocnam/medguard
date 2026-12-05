@@ -1,4 +1,4 @@
-import { minuteLabel, isLabTurnaround, type ScheduledVisit } from "./order-schedule.js";
+import { findOrderingExam, minuteLabel, isLabTurnaround, type ScheduledVisit } from "./order-schedule.js";
 
 type Reservation = { visit: ScheduledVisit; start: number; end: number };
 
@@ -37,12 +37,7 @@ export function checkDraftSchedule(visits: ScheduledVisit[]) {
       }
       if (kind === "drug" && start < lastClinicalEnd) report(visit, `${name}: kê thuốc trước khi hoàn tất khám hoặc cận lâm sàng.`);
       if (kind === "service" && exams[0]) {
-        const doctorCodes = new Set((slot.doctor || "").split(/[;|,]+/)
-          .map((value) => value.replace(/\s+/g, "").toLowerCase()).filter(Boolean));
-        const orderingExam = exams.find((exam) => doctorCodes.size > 0
-          && exam.staff.split(/[;|,]+/).some((value) =>
-            doctorCodes.has(value.replace(/\s+/g, "").toLowerCase()),
-          )) ?? exams[0];
+        const orderingExam = findOrderingExam(exams, { ...slot, doctor: slot.doctor ?? "" }) ?? exams[0];
         if (start < orderingExam.start) report(visit, `${name}: thực hiện trước khi bắt đầu công khám.`);
       }
       if (kind === "service" && code === "21.0014.1778" && end - start < 15) {

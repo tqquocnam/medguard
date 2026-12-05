@@ -99,6 +99,22 @@ function importedDuration(order: Order) {
   return start !== null && end !== null && end >= start ? end - start : null;
 }
 
+export function findOrderingExam(exams: Slot[], order: Pick<Order, "doctor" | "originalOrder">) {
+  const codes = new Set(staffCodes(order.doctor));
+  const matching = exams.filter(({ staff }) => staffCodes(staff).some((code) => codes.has(code)));
+  const orderedAt = importedMinute(order.originalOrder);
+  let selected: Slot | undefined;
+  let latest = -1;
+  for (const exam of matching) {
+    const minute = importedMinute(exam.originalOrder ?? exam.originalStart);
+    if (orderedAt !== null && minute !== null && minute <= orderedAt && minute > latest) {
+      latest = minute;
+      selected = exam;
+    }
+  }
+  return selected ?? matching[0];
+}
+
 export function createAutomaticSchedule(
   visits: Visit[],
   orders: Order[],
@@ -142,7 +158,17 @@ export function createAutomaticSchedule(
   if (bestCount < visits.length) {
     const ecgFirst = [...orders.filter(({ kind, code }) => kind === "service" && code === ECG_CODE),
       ...orders.filter(({ kind, code }) => kind !== "service" || code !== ECG_CODE)];
-    tryOrder(deadlineFirst, compactDraw, ecgFirst, false);
+    const sourceEcgStarts = new Map<string, number>();
+    for (const order of ecgFirst) {
+      if (order.kind !== "service" || order.code !== ECG_CODE) continue;
+      const start = importedMinute(order.originalStart);
+      if (start !== null) sourceEcgStarts.set(order.visitId, Math.min(start, sourceEcgStarts.get(order.visitId) ?? start));
+    }
+    const sourceFirst = [...deadlineFirst].sort((a, b) =>
+      (sourceEcgStarts.get(a.id) ?? 1440) - (sourceEcgStarts.get(b.id) ?? 1440),
+    );
+    tryOrder(sourceFirst, compactDraw, ecgFirst);
+    if (bestCount < visits.length) tryOrder(deadlineFirst, compactDraw, ecgFirst, false);
     if (bestCount < visits.length) tryOrder(visits, compactDraw, ecgFirst, false);
   }
 
@@ -469,27 +495,13 @@ export function createSchedule(
         return slot;
       });
       function serviceReady(order: Order) {
-        const doctorCodes = new Set(staffCodes(order.doctor));
-        const matchingExam = examSlots.find((exam) =>
-          staffCodes(exam.staff).some((code) => doctorCodes.has(code)),
-        );
-        return (matchingExam ?? examSlots[0]).start + 1;
+        return (findOrderingExam(examSlots, order) ?? examSlots[0]).start + 1;
       }
 
       function addIndication(order: Order) {
-        // Use the most recent original exam of the ordering doctor when possible.
-        const matching = examSlots.filter((exam) =>
-          staffCode(exam.staff) === staffCode(order.doctor),
-        );
-        if (!matching.length) throw new Error(`Chưa ghép được bác sĩ chỉ định cho ${order.name}`);
-        const exam = matching.slice().reverse().find((entry) =>
-          entry.originalOrder && order.originalOrder && entry.originalOrder <= order.originalOrder,
-        ) ?? matching[0];
-        const recordedOrder = importedMinute(order.originalOrder);
-        const orderMinute = recordedOrder !== null
-          && recordedOrder >= minutes(visit.arrival) && recordedOrder < deadline
-          ? recordedOrder
-          : exam.start;
+        const exam = findOrderingExam(examSlots, order);
+        if (!exam) throw new Error(`Chưa ghép được bác sĩ chỉ định cho ${order.name}`);
+        const orderMinute = exam.start;
         slots.push({ ...order, kind: "indication", staff: exam.staff, machine: "", start: orderMinute, end: orderMinute });
       }
 
