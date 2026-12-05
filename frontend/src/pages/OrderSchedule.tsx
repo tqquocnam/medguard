@@ -3,7 +3,7 @@ import {
   Alert, Button, Card, Checkbox, DatePicker, Form, InputNumber, Modal, Popconfirm, Space, Table, Tag, Timeline,
 } from "antd";
 import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import apiClient from "../api/apiClient";
 
@@ -37,6 +37,7 @@ type Visit = {
 type Service = { code: string; name: string | null };
 type Draft = {
   generatedAt: string;
+  source?: "his";
   visits: Visit[];
   settings: Settings;
   mode?: "auto" | "manual";
@@ -62,6 +63,7 @@ const originalTime = (value: string | null) => value && /^\d{12,14}$/.test(value
 
 function ScheduleDay({ date }: { date: string }) {
   const importInput = useRef<HTMLInputElement>(null);
+  const hisFile = useRef<File | null>(null);
   const [form] = Form.useForm<FormValues>();
   const [services, setServices] = useState<Service[]>([]);
   const [serviceError, setServiceError] = useState("");
@@ -142,11 +144,20 @@ function ScheduleDay({ date }: { date: string }) {
   }
 
   async function generate(values: FormValues) {
+    if (draft?.source === "his") {
+      setError("Để xếp lại từ XML HIS, hãy dùng nút Xếp lại tự động hoặc chọn lại file HIS.");
+      return;
+    }
     const settings = settingsFromForm(values);
     if (settings) await saveSchedule(settings);
   }
 
   async function generateAutomatic() {
+    if (draft?.source === "his") {
+      if (hisFile.current) await importSchedule(hisFile.current);
+      else importInput.current?.click();
+      return;
+    }
     await saveSchedule({ mode: "auto", suggestDeparture });
   }
 
@@ -193,21 +204,24 @@ function ScheduleDay({ date }: { date: string }) {
       setError("Không đọc được file XML đã chọn.");
       return;
     }
-    if (/<GIAMDINHHS(?:\s|>)/i.test(header)) {
-      setError("Đây là XML hồ sơ HIS. Hãy chọn XML Import để nhập hồ sơ trước khi xếp lịch.");
-      return;
-    }
-    if (file.size > 12_000_000) {
-      setError("File XML lịch dự kiến vượt 12 MB.");
+    const fromHis = /<GIAMDINHHS(?:\s|>)/i.test(header);
+    if (file.size > (fromHis ? 50 * 1024 * 1024 : 12_000_000)) {
+      setError(fromHis ? "File XML HIS vượt 50 MiB." : "File XML lịch dự kiến vượt 12 MB.");
       return;
     }
 
     setLoading(true);
     try {
-      const { data } = await apiClient.post<Draft>(`/order-schedule/${date}/xml`, {
-        xml: await file.text(),
-        version: draft?.generatedAt ?? null,
-      });
+      const url = `/order-schedule/${date}`;
+      const payload = new FormData();
+      if (fromHis) {
+        payload.append("file", file);
+        payload.append("suggestDeparture", String(suggestDeparture));
+      }
+      const { data } = fromHis
+        ? await apiClient.post<Draft>(`${url}/his`, payload, { timeout: 180_000 })
+        : await apiClient.post<Draft>(`${url}/xml`, { xml: await file.text(), version: draft?.generatedAt ?? null });
+      hisFile.current = fromHis ? file : null;
       setDraft(data);
       setSelected(null);
     } catch (failure) {
@@ -237,7 +251,6 @@ function ScheduleDay({ date }: { date: string }) {
       )}
       <Card size="small" title="Xếp lịch dự kiến">
         <Space wrap>
-          <Link to="/xml-import">Nhập XML hồ sơ HIS</Link>
           {draft
             ? <Popconfirm title="Xếp lại lịch tự động theo định mức iCheck?" onConfirm={generateAutomatic} okText="Xếp lại" cancelText="Hủy">
                 <Button type="primary" loading={loading}>Xếp lại tự động</Button>
@@ -258,9 +271,9 @@ function ScheduleDay({ date }: { date: string }) {
           />
           {draft
             ? <Popconfirm title="Thay bản lịch dự kiến đã lưu bằng file XML?" onConfirm={() => importInput.current?.click()} okText="Chọn file" cancelText="Hủy">
-                <Button icon={<UploadOutlined />} disabled={loading || exporting}>Nhập XML dự kiến</Button>
+                <Button icon={<UploadOutlined />} disabled={loading || exporting}>Nhập XML HIS / lịch dự kiến</Button>
               </Popconfirm>
-            : <Button icon={<UploadOutlined />} disabled={loading || exporting} onClick={() => importInput.current?.click()}>Nhập XML dự kiến</Button>}
+            : <Button icon={<UploadOutlined />} disabled={loading || exporting} onClick={() => importInput.current?.click()}>Nhập XML HIS / lịch dự kiến</Button>}
         </Space>
         <div style={{ marginTop: 8, color: "#64748b", fontSize: 12 }}>
           Xếp tự động dùng định mức iCheck. Lịch tùy chỉnh dùng số phút đã nhập; giờ thực hiện và kết quả gốc trong XML được ưu tiên khi có.

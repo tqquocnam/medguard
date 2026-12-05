@@ -1,4 +1,6 @@
 import { Router } from "express";
+import multer from "multer";
+import { parseBhytXml } from "../xml/bhytXmlParser.js";
 import ExcelJS from "exceljs";
 import { requireBranch } from "../../config/branch-context.js";
 import { db } from "../../config/database.js";
@@ -13,6 +15,7 @@ import { automaticSettings } from "./order-schedule-presets.js";
 
 type Draft = {
   generatedAt: string;
+  source?: "his";
   settings: Settings;
   visits: ScheduledVisit[];
   mode?: "auto" | "manual";
@@ -68,8 +71,82 @@ router.use("/:date", (req, res, next) => {
   next();
 });
 
-router.post("/:date", async (req, res) => {
-  const auto = req.body?.mode === "auto";
+const hisUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } }).single("file");
+
+function readHisSchedule(xml: string, branch: string, date: string): { visits: Visit[]; orders: Order[] } {
+  const parsed = parseBhytXml(xml, new Set(["XML1", "XML2", "XML3"]));
+  if (String(parsed.facilityCode ?? "").trim() !== branch) {
+    throw new Error("Mã cơ sở trong XML HIS không khớp chi nhánh đang đăng nhập.");
+  }
+
+  const visits: Visit[] = [];
+  const orders: Order[] = [];
+  const seen = new Set<string>();
+  const day = date.replaceAll("-", "");
+  const clock = (raw: string) => /^\d{8}(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?$/.test(raw)
+    ? `${raw.slice(8, 10)}:${raw.slice(10, 12)}:${raw.slice(12, 14) || "00"}` : "";
+  const str = (value: unknown) => String(value ?? "").trim();
+
+  for (const item of parsed.cases) {
+    const summary = item.files.find(({ type }) => type === "XML1")?.data?.TONG_HOP;
+    if (str(summary?.NGAY_TTOAN).slice(0, 8) !== day) continue;
+    if (!/^(?:0?[12])$/.test(str(summary?.MA_LOAI_KCB))) continue;
+    const visitCode = str(item.maLk);
+    const arrival = clock(str(item.ngayVao));
+    const departure = clock(str(item.ngayRa));
+    const workDay = str(item.ngayVao).slice(0, 8);
+    if (!visitCode || seen.has(visitCode) || !arrival || !departure || arrival >= departure
+      || str(item.ngayRa).slice(0, 8) !== workDay) {
+      throw new Error(`Hồ sơ thứ ${item.index} thiếu mã lượt hợp lệ, trùng mã hoặc có giờ vào–ra không hợp lệ trong cùng ngày.`);
+    }
+    const workDate = `${workDay.slice(0, 4)}-${workDay.slice(4, 6)}-${workDay.slice(6, 8)}`;
+    const parsedDay = new Date(workDate + "T00:00:00Z");
+    if (!Number.isFinite(parsedDay.getTime()) || parsedDay.toISOString().slice(0, 10) !== workDate) {
+      throw new Error(`Ngày khám không hợp lệ ở hồ sơ thứ ${item.index}.`);
+    }
+    seen.add(visitCode);
+    visits.push({ id: visitCode, visitCode, patientCode: str(item.maBn) || null, name: str(item.hoTen) || null,
+      arrival, departure, workDate });
+    for (const file of item.files) {
+      const drug = file.type === "XML2";
+      if (!drug && file.type !== "XML3") continue;
+      const tag = drug ? "CHI_TIET_THUOC" : "CHI_TIET_DVKT";
+      const source = (drug ? file.data?.CHITIEU_CHITIET_THUOC : file.data?.CHITIEU_CHITIET_DVKT_VTYT)
+        ?.[`DSACH_${tag}`]?.[tag];
+      const rows = Array.isArray(source) ? source : source ? [source] : [];
+      for (const row of rows) {
+        const code = str(drug ? row.MA_THUOC : row.MA_DICH_VU);
+        if (!code) continue;
+        orders.push({
+          visitId: visitCode, kind: drug ? "drug" : str(row.MA_NHOM) === "13" ? "exam" : "service",
+          code, name: str(drug ? row.TEN_THUOC : row.TEN_DICH_VU) || code,
+          doctor: str(row.MA_BAC_SI), performer: str(row.NGUOI_THUC_HIEN), machine: str(row.MA_MAY),
+          originalOrder: str(row.NGAY_YL) || null, originalStart: str(row.NGAY_TH_YL) || null,
+          originalResult: str(row.NGAY_KQ) || null,
+        });
+      }
+    }
+  }
+  if (!visits.length) throw new Error("XML HIS không có lượt khám phù hợp với ngày thanh toán đã chọn.");
+  visits.sort((a, b) => a.arrival.localeCompare(b.arrival) || a.departure.localeCompare(b.departure));
+  return { visits, orders };
+}
+
+router.post("/:date/his", (req, res, next) => {
+  hisUpload(req, res, (error) => {
+    if (error || !req.file) {
+      res.status(error?.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({
+        message: error?.code === "LIMIT_FILE_SIZE" ? "File XML HIS vượt 50 MiB." : "Không đọc được file XML HIS.",
+      });
+      return;
+    }
+    next();
+  });
+});
+
+router.post(["/:date", "/:date/his"], async (req, res) => {
+  const fromHis = Boolean(req.file);
+  const auto = fromHis || req.body?.mode === "auto";
   const suppliedAutoSettings = req.body?.settings;
   if (auto && suppliedAutoSettings !== undefined && !isSettings(suppliedAutoSettings)) {
     res.status(400).json({ message: "Kiểm tra mã dịch vụ và thời lượng từ 1 đến 180 phút." });
@@ -83,10 +160,19 @@ router.post("/:date", async (req, res) => {
 
   const branchId = requireBranch();
   const date = res.locals.paymentDate as string;
+  let source: ReturnType<typeof readHisSchedule> | undefined;
+  if (fromHis) {
+    try {
+      source = readHisSchedule(req.file!.buffer.toString("utf8"), branchId, date);
+    } catch (error) {
+      res.status(422).json({ message: (error as Error).message });
+      return;
+    }
+  }
   const client = await db.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
-    const visits = await client.query<Visit>(
+    const visits = source ? { rows: source.visits } : await client.query<Visit>(
       `SELECT id::text, ma_lk AS "visitCode", ma_bn AS "patientCode", ho_ten AS name,
               to_char(ngay_vao, 'HH24:MI:SS') AS arrival, to_char(ngay_ra, 'HH24:MI:SS') AS departure,
               to_char(ngay_vao, 'YYYY-MM-DD') AS "workDate"
@@ -95,7 +181,7 @@ router.post("/:date", async (req, res) => {
         ORDER BY ngay_vao, ngay_ra, ma_lk, id`,
       [branchId, date],
     );
-    const orders = await client.query<Order>(
+    const orders = source ? { rows: source.orders } : await client.query<Order>(
       `SELECT medical_case_id::text AS "visitId",
               CASE WHEN source_type = 'XML2' THEN 'drug'
                    WHEN raw_data->>'MA_NHOM' = '13' THEN 'exam' ELSE 'service' END AS kind,
@@ -133,7 +219,7 @@ router.post("/:date", async (req, res) => {
       const dayPlan: Draft["visits"] = schedule(
         visits.rows.filter((visit) => visit.workDate === day), orders.rows, dayShifts, settings,
       );
-      if (auto && req.body?.suggestDeparture === true) {
+      if (auto && (req.body?.suggestDeparture === true || (fromHis && req.body?.suggestDeparture === "true"))) {
         const originalVisits = new Map(visits.rows.map((visit) => [visit.id, visit]));
         const reserved = dayPlan.filter(({ reason }) => !reason);
         for (const [index, visit] of dayPlan.entries()) {
@@ -158,7 +244,7 @@ router.post("/:date", async (req, res) => {
       scheduled.push(...dayPlan);
     }
     const draft: Draft = {
-      generatedAt: new Date().toISOString(), settings, visits: scheduled, mode: auto ? "auto" : "manual",
+      generatedAt: new Date().toISOString(), settings, visits: scheduled, mode: auto ? "auto" : "manual", source: fromHis ? "his" : undefined,
     };
     if (auto) {
       const existing = await client.query<{ draft: Draft }>(

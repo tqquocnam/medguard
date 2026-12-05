@@ -12,7 +12,8 @@ function toArray<T>(value?: T | T[]): T[] {
   return Array.isArray(value) ? value : [value];
 }
 
-export function parseBhytXml(xmlText: string) {
+export function parseBhytXml(xmlText: string, types?: ReadonlySet<string>) {
+  if (types && /<!\s*(DOCTYPE|ENTITY)\b/i.test(xmlText)) throw new Error("XML HIS không hợp lệ.");
   const outer = parser.parse(xmlText);
 
   const root = outer?.GIAMDINHHS;
@@ -35,7 +36,7 @@ export function parseBhytXml(xmlText: string) {
     (hoso: any, index: number) => {
       const fileList = toArray(hoso.FILEHOSO);
 
-      const files = fileList.map((file: any) => {
+      const files = fileList.filter((file: any) => !types || types.has(String(file.LOAIHOSO))).map((file: any) => {
         const type = String(file.LOAIHOSO || "");
 
         const base64 = String(
@@ -46,6 +47,7 @@ export function parseBhytXml(xmlText: string) {
           .from(base64, "base64")
           .toString("utf8");
 
+        if (types && /<!\s*(DOCTYPE|ENTITY)\b/i.test(decodedXml)) throw new Error("XML HIS có dữ liệu nhúng không hợp lệ.");
         const decodedData =
           parser.parse(decodedXml);
 
