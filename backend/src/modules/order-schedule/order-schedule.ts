@@ -243,13 +243,29 @@ export function createAutomaticSchedule(
     if (blockers.slice(0, 12).some((blocker) => tryLocalMove([blocker]))) continue;
     if (unresolved.size > 3) continue;
 
-    // With only a few visits remaining, also try moving two neighboring
-    // bookings to open a longer gap without rebuilding the day's plan.
+    // With only a few visits remaining, try moving combinations of bookings
+    // that use the same clinician or machine. The blockers need not be next
+    // to each other in time: a booking farther down the queue can be the one
+    // that makes a replacement slot available for an earlier blocker.
     const chronological = [...blockers].sort((a, b) => (firstExam(a) ?? deadline) - (firstExam(b) ?? deadline));
-    const pairs: ScheduledVisit[][] = chronological.slice(0, 12).flatMap((entry, index) =>
-      chronological.slice(index + 1, index + 3).map((next) => [entry, next]),
+    const pairCandidates = chronological.slice(0, 18);
+    const pairs: ScheduledVisit[][] = pairCandidates.flatMap((entry, index) =>
+      pairCandidates.slice(index + 1).map((next) => [entry, next]),
     );
     if (pairs.some(tryLocalMove) || bestCount !== visits.length - 1) continue;
+
+    // A tight gap can be occupied by more than two visits on a shared
+    // resource. For the final unresolved visit, also test small triples.
+    const resourceCandidates = blockers.filter(sharesProcedureResource).slice(0, 8);
+    const triples: ScheduledVisit[][] = [];
+    for (let first = 0; first < resourceCandidates.length; first++) {
+      for (let second = first + 1; second < resourceCandidates.length; second++) {
+        for (let third = second + 1; third < resourceCandidates.length; third++) {
+          triples.push([resourceCandidates[first], resourceCandidates[second], resourceCandidates[third]]);
+        }
+      }
+    }
+    if (triples.some(tryLocalMove) || bestCount !== visits.length - 1) continue;
 
     // A morning slot can depend on moving a later booking farther down
     // the same clinician's queue. Only widen the search for the final visit.
