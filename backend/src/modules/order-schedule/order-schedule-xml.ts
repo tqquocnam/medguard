@@ -24,8 +24,8 @@ export function writeScheduleXml(transfer: ScheduleTransfer): string {
       visit: visits.map(({ visitCode, reason, slots }) => ({
         visitCode,
         reason: reason ?? "",
-        slot: slots.map(({ kind, code, name, staff, machine, start, end, originalOrder, originalStart, originalResult }) => ({
-          kind, code, name, staff, machine, start, end,
+        slot: slots.map(({ kind, code, name, doctor, staff, machine, start, end, originalOrder, originalStart, originalResult }) => ({
+          kind, code, name, doctor, staff, machine, start, end,
           originalOrder: originalOrder ?? "", originalStart: originalStart ?? "", originalResult: originalResult ?? "",
         })),
       })),
@@ -62,6 +62,7 @@ function readSlot(value: unknown): Slot {
   return {
     kind, start, end,
     code: field(row.code, 128), name: field(row.name), staff: field(row.staff), machine: field(row.machine),
+    doctor: typeof row.doctor === "string" ? field(row.doctor, 400) : field(row.staff),
     originalOrder: field(row.originalOrder, 32) || null,
     originalStart: field(row.originalStart, 32) || null,
     originalResult: field(row.originalResult, 32) || null,

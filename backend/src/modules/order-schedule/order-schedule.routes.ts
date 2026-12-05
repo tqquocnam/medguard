@@ -19,12 +19,21 @@ type Draft = {
   manualSettings?: Settings;
 };
 
-const labels = {
-  exam: "Công khám",
-  indication: "Chỉ định dịch vụ",
-  service: "Thực hiện – kết quả",
-  drug: "Kê thuốc",
-};
+function scheduledDateTime(date: string, minute: number): string {
+  const [year, month, day] = date.split("-");
+  return `${day}/${month}/${year} ${minuteLabel(minute)}`;
+}
+
+function sourceDateTime(value: string | null, fallbackDate: string, fallbackMinute: number): string {
+  const raw = value?.trim() ?? "";
+  const compact = raw.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(?:\d{2})?$/);
+  if (compact) return `${compact[3]}/${compact[2]}/${compact[1]} ${compact[4]}:${compact[5]}`;
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::\d{2})?/);
+  if (iso) return `${iso[3]}/${iso[2]}/${iso[1]} ${iso[4]}:${iso[5]}`;
+  const local = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/);
+  if (local) return `${local[1]}/${local[2]}/${local[3]} ${local[4]}:${local[5]}`;
+  return scheduledDateTime(fallbackDate, fallbackMinute);
+}
 
 function isDuration(value: unknown): value is Duration {
   if (typeof value !== "object" || value === null) return false;
@@ -318,28 +327,48 @@ router.get("/:date/excel", async (req, res) => {
   }
 
   const book = new ExcelJS.Workbook();
-  const sheet = book.addWorksheet("Lịch dự kiến");
+  const sheet = book.addWorksheet("DanhSach");
   sheet.addRow([
-    "Mã lượt khám", "Mã bệnh nhân", "Họ và tên", "Ngày khám", "Giờ vào gốc", "Giờ ra gốc",
-    "Bước", "Mã dịch vụ/thuốc", "Nội dung", "Nhân viên", "Máy",
-    "Bắt đầu dự kiến", "Kết thúc dự kiến", "Y lệnh gốc", "Thực hiện gốc", "Kết quả gốc", "Trạng thái",
+    "MA_LK", "MA_BN", "HO_TEN", "MA_BACSI_CD", "STT_ORDER", "NGAY_YLENH", "MA_BACSI",
+    "MA_DICH_VU", "NOIDUNG", "START_TIME", "END_TIME", "NGAY_VAO", "NGAY_RA",
   ]);
   sheet.getRow(1).font = { bold: true };
+  sheet.autoFilter = { from: "A1", to: "M1" };
   sheet.views = [{ state: "frozen", ySplit: 1 }];
-  [24, 16, 28, 14, 14, 14, 24, 20, 44, 20, 16, 20, 20, 18, 18, 18, 44].forEach((width, index) => {
+  [38, 16, 28, 22, 12, 20, 22, 20, 48, 20, 20, 20, 20].forEach((width, index) => {
     sheet.getColumn(index + 1).width = width;
   });
   for (const visit of draft.visits) {
-    const identity = [visit.visitCode, visit.patientCode, visit.name, visit.workDate, visit.arrival, visit.departure];
-    if (visit.reason) {
-      sheet.addRow([...identity, ...Array(10).fill(null), visit.reason]);
-    }
-    for (const slot of visit.slots) {
-      sheet.addRow([
-        ...identity, labels[slot.kind], slot.code, slot.name, slot.staff, slot.machine,
-        minuteLabel(slot.start), minuteLabel(slot.end),
-        slot.originalOrder, slot.originalStart, slot.originalResult, "Lịch dự kiến",
-      ]);
+    const common = (slot: ScheduledVisit["slots"][number], order: number, staff: string, start: number, end: number) => ([
+      visit.visitCode,
+      visit.patientCode ?? "",
+      visit.name ?? "",
+      slot.doctor || slot.staff,
+      order,
+      sourceDateTime(slot.originalOrder, visit.workDate, start),
+      staff,
+      slot.code,
+      slot.name,
+      scheduledDateTime(visit.workDate, start),
+      scheduledDateTime(visit.workDate, end),
+      scheduledDateTime(visit.workDate, Number(visit.arrival.slice(0, 2)) * 60 + Number(visit.arrival.slice(3, 5))),
+      scheduledDateTime(visit.workDate, Number(visit.departure.slice(0, 2)) * 60 + Number(visit.departure.slice(3, 5))),
+    ]);
+
+    for (const slot of visit.slots.filter(({ kind }) => kind !== "indication")) {
+      if (slot.kind === "exam") {
+        sheet.addRow(common(slot, 1, slot.staff, slot.start, slot.start));
+      } else if (slot.kind === "service") {
+        // Match the iCheck layout: one row for the order and one for its execution.
+        sheet.addRow(common(slot, 2, slot.doctor || slot.staff, slot.start, slot.start));
+        sheet.addRow(common(slot, 3, slot.staff, slot.start, slot.end));
+        if (slot.code === "21.0014.1778") {
+          // The ECG read is recorded as a point when the 15-minute performance ends.
+          sheet.addRow(common(slot, 3, slot.doctor || slot.staff, slot.end, slot.end));
+        }
+      } else {
+        sheet.addRow(common(slot, 4, slot.staff, slot.start, slot.end));
+      }
     }
   }
   const buffer = await book.xlsx.writeBuffer();

@@ -31,6 +31,7 @@ export type Slot = {
   kind: Order["kind"] | "indication";
   code: string;
   name: string;
+  doctor: string;
   staff: string;
   machine: string;
   start: number;
