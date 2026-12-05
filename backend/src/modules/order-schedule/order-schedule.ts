@@ -127,6 +127,25 @@ export function createAutomaticSchedule(
     if (!best.some((entry) => entry.id === visit.id && entry.reason)) continue;
     const prioritized = [visit, ...bestOrder.filter(({ id }) => id !== visit.id)];
     const visitOrders = bestOrders.filter(({ visitId }) => visitId === visit.id);
+    const failureReason = best.find((entry) => entry.id === visit.id)?.reason ?? "";
+    const failedService = visitOrders.find((order) =>
+      order.kind === "service" && failureReason.includes(order.name),
+    );
+    const promoteFailedService = (candidateOrders: Order[]) => {
+      if (!failedService) return candidateOrders;
+      const visitServices = candidateOrders.filter((order) =>
+        order.visitId === visit.id && order.kind === "service",
+      );
+      if (!visitServices.includes(failedService)) return candidateOrders;
+      const reordered = [failedService, ...visitServices.filter((order) => order !== failedService)];
+      let index = 0;
+      return candidateOrders.map((order) =>
+        order.visitId === visit.id && order.kind === "service" ? reordered[index++] : order,
+      );
+    };
+    if (failedService) {
+      tryOrder(prioritized, compactDraw, promoteFailedService(bestOrders));
+    }
     const ecgOrders = visitOrders.filter(({ kind, code }) => kind === "service" && code === ECG_CODE);
     const echoOrders = visitOrders.filter(({ kind, code }) => kind === "service" && code === "18.0052.0004");
     const preferredOrders = ecgOrders.length && echoOrders.length
@@ -190,7 +209,9 @@ export function createAutomaticSchedule(
     function tryLocalMove(displaced: ScheduledVisit[]) {
       const displacedIds = new Set(displaced.map(({ id }) => id));
       const fixed = best.filter((entry) => !entry.reason && !displacedIds.has(entry.id));
-      const ordersToTry = [bestOrders];
+      const ordersToTry = failedService
+        ? [bestOrders, promoteFailedService(bestOrders)]
+        : [bestOrders];
       if (ecgOrders.length && echoOrders.length) {
         const moved = new Set([...ecgOrders, ...echoOrders]);
         ordersToTry.push(
