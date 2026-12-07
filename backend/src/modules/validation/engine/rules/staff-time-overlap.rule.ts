@@ -37,9 +37,11 @@ function formatActivityName(activityType: string, itemName: string | null): stri
     case "SERVICE_ORDER":
       return `Thời gian y lệnh ${name}`;
 
+    case "CLS_EXECUTION":
     case "ULTRASOUND_EXECUTION":
       return `Thời gian thực hiện ${name}`;
 
+    case "CLS_RESULT":
     case "ULTRASOUND_RESULT":
     case "XRAY_RESULT":
     case "ECG_RESULT_DOCTOR_EXAM":
@@ -344,12 +346,12 @@ export const staffTimeOverlapRule: RuleValidator = {
 
           UNION ALL
 
-          -- Khoảng khám dùng riêng khi đối chiếu bác sĩ đọc kết quả siêu âm.
+          -- Khoảng khám dùng riêng khi đối chiếu thực hiện và đọc kết quả CLS.
           SELECT
             e.id AS event_id,
             e.medical_case_id,
             NULLIF(TRIM(e.doctor_code), '') AS staff_code,
-            'EXAM_FOR_ULTRASOUND' AS activity_type,
+            'EXAM_FOR_CLS' AS activity_type,
             e.item_code,
             e.item_name,
             COALESCE(e.execution_start, e.start_time) AS activity_start,
@@ -499,7 +501,27 @@ export const staffTimeOverlapRule: RuleValidator = {
 
           UNION ALL
 
-          -- E. Đọc kết quả điện tim và siêu âm:
+          -- Khoảng thực hiện CLS được gán cho người thực hiện trong XML3.
+          SELECT
+            e.id AS event_id,
+            e.medical_case_id,
+            NULLIF(TRIM(e.raw_data ->> 'NGUOI_THUC_HIEN'), '') AS staff_code,
+            'CLS_EXECUTION' AS activity_type,
+            e.item_code,
+            e.item_name,
+            e.execution_start AS activity_start,
+            GREATEST(e.execution_start, e.execution_end) AS activity_end
+
+          FROM event_times e
+
+          WHERE UPPER(COALESCE(e.event_type, '')) IN ('SERVICE', 'LAB', 'CLS', 'DVKT')
+            AND LOWER(TRIM(COALESCE(e.item_name, ''))) NOT LIKE 'khám%'
+            AND NULLIF(TRIM(e.raw_data ->> 'NGUOI_THUC_HIEN'), '') IS NOT NULL
+            AND e.execution_start IS NOT NULL
+
+          UNION ALL
+
+          -- E. Đọc kết quả CLS:
           -- lấy MA_BS_DOC_KQ từ XML4.
           --
           -- Ghép bằng:
@@ -515,14 +537,18 @@ export const staffTimeOverlapRule: RuleValidator = {
             CASE
               WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%điện tim%'
                 THEN 'ECG_RESULT_DOCTOR_EXAM'
-              ELSE 'ULTRASOUND_RESULT'
+              WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%siêu âm%'
+                AND e.execution_start < e.execution_end
+                THEN 'ULTRASOUND_RESULT'
+              ELSE 'CLS_RESULT'
             END AS activity_type,
             e.item_code,
             e.item_name,
             CASE
-              WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%điện tim%'
-                THEN e.execution_end
-              ELSE e.execution_start
+              WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%siêu âm%'
+                AND e.execution_start < e.execution_end
+                THEN e.execution_start
+              ELSE e.execution_end
             END AS activity_start,
             e.execution_end AS activity_end
 
@@ -554,13 +580,7 @@ export const staffTimeOverlapRule: RuleValidator = {
                 IN ('SERVICE', 'LAB', 'CLS', 'DVKT')
 
             AND e.execution_end IS NOT NULL
-            AND (
-              LOWER(COALESCE(e.item_name, '')) LIKE '%điện tim%'
-              OR (
-                LOWER(COALESCE(e.item_name, '')) LIKE '%siêu âm%'
-                AND e.execution_start < e.execution_end
-              )
-            )
+            AND LOWER(TRIM(COALESCE(e.item_name, ''))) NOT LIKE 'khám%'
 
           UNION ALL
 
@@ -653,13 +673,13 @@ export const staffTimeOverlapRule: RuleValidator = {
           WHERE a.event_id <> b.event_id
             AND (
               (
-                a.activity_type = 'ULTRASOUND_RESULT'
-                AND b.activity_type = 'EXAM_FOR_ULTRASOUND'
+                a.activity_type IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'ECG_RESULT_DOCTOR_EXAM')
+                AND b.activity_type = 'EXAM_FOR_CLS'
               )
               OR (
                 a.medical_case_id <> b.medical_case_id
-                AND a.activity_type NOT IN ('ULTRASOUND_RESULT', 'EXAM_FOR_ULTRASOUND')
-                AND b.activity_type NOT IN ('ULTRASOUND_RESULT', 'EXAM_FOR_ULTRASOUND')
+                AND a.activity_type NOT IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'EXAM_FOR_CLS')
+                AND b.activity_type NOT IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'EXAM_FOR_CLS')
               )
             )
 
@@ -706,7 +726,7 @@ export const staffTimeOverlapRule: RuleValidator = {
                   AND b.activity_type = 'ULTRASOUND_EXECUTION')
             )
 
-            -- Nội soi chỉ đối chiếu với công khám và thuốc.
+            -- Hoạt động nội soi cũ dùng để đối chiếu thuốc.
             AND (
               (
                 a.activity_type <> 'SERVICE_EXECUTION'
@@ -715,25 +735,29 @@ export const staffTimeOverlapRule: RuleValidator = {
 
               OR (
                 a.activity_type = 'SERVICE_EXECUTION'
-                AND b.activity_type IN ('EXAM', 'DRUG_ORDER')
+                AND b.activity_type = 'DRUG_ORDER'
               )
 
               OR (
                 b.activity_type = 'SERVICE_EXECUTION'
-                AND a.activity_type IN ('EXAM', 'DRUG_ORDER')
+                AND a.activity_type = 'DRUG_ORDER'
               )
             )
 
             AND (
               (
-                a.activity_type = 'ULTRASOUND_RESULT'
-                AND b.activity_type = 'EXAM_FOR_ULTRASOUND'
-                AND b.activity_start < a.activity_end
+                a.activity_type IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'ECG_RESULT_DOCTOR_EXAM')
+                AND b.activity_type = 'EXAM_FOR_CLS'
                 AND (
-                  a.activity_start < b.activity_end
+                  (
+                    a.activity_start = a.activity_end
+                    AND a.activity_start >= b.activity_start
+                    AND (a.activity_start < b.activity_end OR a.activity_start = b.activity_start)
+                  )
                   OR (
-                    b.activity_start = b.activity_end
-                    AND a.activity_start = b.activity_start
+                    a.activity_start < a.activity_end
+                    AND b.activity_start < a.activity_end
+                    AND (a.activity_start < b.activity_end OR a.activity_start = b.activity_start)
                   )
                 )
               )
@@ -747,7 +771,9 @@ export const staffTimeOverlapRule: RuleValidator = {
                   'ULTRASOUND_EXECUTION',
                   'ECG_RESULT_DOCTOR_EXAM',
                   'ULTRASOUND_RESULT',
-                  'EXAM_FOR_ULTRASOUND'
+                  'CLS_EXECUTION',
+                  'CLS_RESULT',
+                  'EXAM_FOR_CLS'
                 )
 
                 AND b.activity_type NOT IN (
@@ -755,7 +781,9 @@ export const staffTimeOverlapRule: RuleValidator = {
                   'ULTRASOUND_EXECUTION',
                   'ECG_RESULT_DOCTOR_EXAM',
                   'ULTRASOUND_RESULT',
-                  'EXAM_FOR_ULTRASOUND'
+                  'CLS_EXECUTION',
+                  'CLS_RESULT',
+                  'EXAM_FOR_CLS'
                 )
 
                 AND (
@@ -851,17 +879,6 @@ export const staffTimeOverlapRule: RuleValidator = {
 
               OR
 
-              -- Đọc kết quả điện tim trùng công khám.
-              -- Dùng khoảng khám đã tính theo CLS.
-              (
-                a.activity_type = 'ECG_RESULT_DOCTOR_EXAM'
-                AND b.activity_type = 'EXAM'
-                AND a.activity_start
-                    BETWEEN b.activity_start AND b.activity_end
-              )
-
-              OR
-
               -- Nội soi với thuốc, gồm cả mốc kết thúc.
               (
                 a.activity_type = 'SERVICE_EXECUTION'
@@ -879,24 +896,6 @@ export const staffTimeOverlapRule: RuleValidator = {
                 AND a.activity_start <= b.activity_end
               )
 
-              OR
-
-              -- Nội soi với công khám.
-              (
-                a.activity_type = 'SERVICE_EXECUTION'
-                AND b.activity_type = 'EXAM'
-                AND a.activity_start <= b.activity_end
-                AND a.activity_end >= b.activity_start
-              )
-
-              OR
-
-              (
-                b.activity_type = 'SERVICE_EXECUTION'
-                AND a.activity_type = 'EXAM'
-                AND b.activity_start <= a.activity_end
-                AND b.activity_end >= a.activity_start
-              )
             )
         )
 
