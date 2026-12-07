@@ -37,12 +37,9 @@ function formatActivityName(activityType: string, itemName: string | null): stri
     case "SERVICE_ORDER":
       return `Thời gian y lệnh ${name}`;
 
-    case "CLS_EXECUTION":
     case "ULTRASOUND_EXECUTION":
       return `Thời gian thực hiện ${name}`;
 
-    case "CLS_RESULT":
-    case "ULTRASOUND_RESULT":
     case "XRAY_RESULT":
     case "ECG_RESULT_DOCTOR_EXAM":
       return `Thời gian đọc kết quả ${name}`;
@@ -346,38 +343,6 @@ export const staffTimeOverlapRule: RuleValidator = {
 
           UNION ALL
 
-          -- Khoảng khám dùng riêng khi đối chiếu thực hiện và đọc kết quả CLS.
-          SELECT
-            e.id AS event_id,
-            e.medical_case_id,
-            NULLIF(TRIM(e.doctor_code), '') AS staff_code,
-            'EXAM_FOR_CLS' AS activity_type,
-            e.item_code,
-            e.item_name,
-            COALESCE(e.execution_start, e.start_time) AS activity_start,
-            CASE
-              WHEN e.execution_end > COALESCE(e.execution_start, e.start_time)
-                THEN e.execution_end
-              WHEN COALESCE(cf.has_cls, FALSE)
-                THEN COALESCE(e.execution_start, e.start_time)
-              ELSE COALESCE(e.execution_start, e.start_time)
-                + ($2::integer * INTERVAL '1 minute')
-            END AS activity_end
-
-          FROM event_times e
-
-          LEFT JOIN exam_flags cf
-            ON cf.exam_event_id = e.id
-
-          WHERE COALESCE(e.execution_start, e.start_time) IS NOT NULL
-            AND NULLIF(TRIM(e.doctor_code), '') IS NOT NULL
-            AND (
-              UPPER(COALESCE(e.event_type, '')) = 'EXAM'
-              OR LOWER(COALESCE(e.item_name, '')) LIKE 'khám%'
-            )
-
-          UNION ALL
-
           -- B. Y lệnh thuốc:
           -- NGAY_YL + bác sĩ chỉ định.
           SELECT
@@ -501,27 +466,7 @@ export const staffTimeOverlapRule: RuleValidator = {
 
           UNION ALL
 
-          -- Khoảng thực hiện CLS được gán cho người thực hiện trong XML3.
-          SELECT
-            e.id AS event_id,
-            e.medical_case_id,
-            NULLIF(TRIM(e.raw_data ->> 'NGUOI_THUC_HIEN'), '') AS staff_code,
-            'CLS_EXECUTION' AS activity_type,
-            e.item_code,
-            e.item_name,
-            e.execution_start AS activity_start,
-            GREATEST(e.execution_start, e.execution_end) AS activity_end
-
-          FROM event_times e
-
-          WHERE UPPER(COALESCE(e.event_type, '')) IN ('SERVICE', 'LAB', 'CLS', 'DVKT')
-            AND LOWER(TRIM(COALESCE(e.item_name, ''))) NOT LIKE 'khám%'
-            AND NULLIF(TRIM(e.raw_data ->> 'NGUOI_THUC_HIEN'), '') IS NOT NULL
-            AND e.execution_start IS NOT NULL
-
-          UNION ALL
-
-          -- E. Đọc kết quả CLS:
+          -- E. Đọc kết quả điện tim:
           -- lấy MA_BS_DOC_KQ từ XML4.
           --
           -- Ghép bằng:
@@ -534,22 +479,10 @@ export const staffTimeOverlapRule: RuleValidator = {
             e.id AS event_id,
             e.medical_case_id,
             reader.staff_code,
-            CASE
-              WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%điện tim%'
-                THEN 'ECG_RESULT_DOCTOR_EXAM'
-              WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%siêu âm%'
-                AND e.execution_start < e.execution_end
-                THEN 'ULTRASOUND_RESULT'
-              ELSE 'CLS_RESULT'
-            END AS activity_type,
+            'ECG_RESULT_DOCTOR_EXAM' AS activity_type,
             e.item_code,
             e.item_name,
-            CASE
-              WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%siêu âm%'
-                AND e.execution_start < e.execution_end
-                THEN e.execution_start
-              ELSE e.execution_end
-            END AS activity_start,
+            e.execution_end AS activity_start,
             e.execution_end AS activity_end
 
           FROM event_times e
@@ -579,8 +512,11 @@ export const staffTimeOverlapRule: RuleValidator = {
           WHERE UPPER(COALESCE(e.event_type, ''))
                 IN ('SERVICE', 'LAB', 'CLS', 'DVKT')
 
+            AND LOWER(
+              COALESCE(e.item_name, '')
+            ) LIKE '%điện tim%'
+
             AND e.execution_end IS NOT NULL
-            AND LOWER(TRIM(COALESCE(e.item_name, ''))) NOT LIKE 'khám%'
 
           UNION ALL
 
@@ -643,6 +579,12 @@ export const staffTimeOverlapRule: RuleValidator = {
           WHERE medical_case_id = $1::uuid
         ),
 
+        target_activity AS (
+          SELECT *
+          FROM activities
+          WHERE medical_case_id <> $1::uuid
+        ),
+
         conflict_pairs AS (
           SELECT
             a.event_id AS source_event_id,
@@ -664,24 +606,13 @@ export const staffTimeOverlapRule: RuleValidator = {
 
           FROM source_activity a
 
-          INNER JOIN activities b
+          INNER JOIN target_activity b
             ON a.staff_code = b.staff_code
 
           INNER JOIN core.medical_cases mc
             ON mc.id = b.medical_case_id
 
           WHERE a.event_id <> b.event_id
-            AND (
-              (
-                a.activity_type IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'ECG_RESULT_DOCTOR_EXAM')
-                AND b.activity_type = 'EXAM_FOR_CLS'
-              )
-              OR (
-                a.medical_case_id <> b.medical_case_id
-                AND a.activity_type NOT IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'EXAM_FOR_CLS')
-                AND b.activity_type NOT IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'EXAM_FOR_CLS')
-              )
-            )
 
             -- Thuốc với công khám:
             -- chỉ quy lỗi chiều DRUG_ORDER -> EXAM.
@@ -726,7 +657,7 @@ export const staffTimeOverlapRule: RuleValidator = {
                   AND b.activity_type = 'ULTRASOUND_EXECUTION')
             )
 
-            -- Hoạt động nội soi cũ dùng để đối chiếu thuốc.
+            -- Nội soi chỉ đối chiếu với công khám và thuốc.
             AND (
               (
                 a.activity_type <> 'SERVICE_EXECUTION'
@@ -735,55 +666,28 @@ export const staffTimeOverlapRule: RuleValidator = {
 
               OR (
                 a.activity_type = 'SERVICE_EXECUTION'
-                AND b.activity_type = 'DRUG_ORDER'
+                AND b.activity_type IN ('EXAM', 'DRUG_ORDER')
               )
 
               OR (
                 b.activity_type = 'SERVICE_EXECUTION'
-                AND a.activity_type = 'DRUG_ORDER'
+                AND a.activity_type IN ('EXAM', 'DRUG_ORDER')
               )
             )
 
             AND (
-              (
-                a.activity_type IN ('ULTRASOUND_RESULT', 'CLS_EXECUTION', 'CLS_RESULT', 'ECG_RESULT_DOCTOR_EXAM')
-                AND b.activity_type = 'EXAM_FOR_CLS'
-                AND (
-                  (
-                    a.activity_start = a.activity_end
-                    AND a.activity_start >= b.activity_start
-                    AND (a.activity_start < b.activity_end OR a.activity_start = b.activity_start)
-                  )
-                  OR (
-                    a.activity_start < a.activity_end
-                    AND b.activity_start < a.activity_end
-                    AND (a.activity_start < b.activity_end OR a.activity_start = b.activity_start)
-                  )
-                )
-              )
-
-              OR
-
               -- Các hoạt động thông thường.
               (
                 a.activity_type NOT IN (
                   'SERVICE_EXECUTION',
                   'ULTRASOUND_EXECUTION',
-                  'ECG_RESULT_DOCTOR_EXAM',
-                  'ULTRASOUND_RESULT',
-                  'CLS_EXECUTION',
-                  'CLS_RESULT',
-                  'EXAM_FOR_CLS'
+                  'ECG_RESULT_DOCTOR_EXAM'
                 )
 
                 AND b.activity_type NOT IN (
                   'SERVICE_EXECUTION',
                   'ULTRASOUND_EXECUTION',
-                  'ECG_RESULT_DOCTOR_EXAM',
-                  'ULTRASOUND_RESULT',
-                  'CLS_EXECUTION',
-                  'CLS_RESULT',
-                  'EXAM_FOR_CLS'
+                  'ECG_RESULT_DOCTOR_EXAM'
                 )
 
                 AND (
@@ -879,6 +783,17 @@ export const staffTimeOverlapRule: RuleValidator = {
 
               OR
 
+              -- Đọc kết quả điện tim trùng công khám.
+              -- Dùng khoảng khám đã tính theo CLS.
+              (
+                a.activity_type = 'ECG_RESULT_DOCTOR_EXAM'
+                AND b.activity_type = 'EXAM'
+                AND a.activity_start
+                    BETWEEN b.activity_start AND b.activity_end
+              )
+
+              OR
+
               -- Nội soi với thuốc, gồm cả mốc kết thúc.
               (
                 a.activity_type = 'SERVICE_EXECUTION'
@@ -896,6 +811,24 @@ export const staffTimeOverlapRule: RuleValidator = {
                 AND a.activity_start <= b.activity_end
               )
 
+              OR
+
+              -- Nội soi với công khám.
+              (
+                a.activity_type = 'SERVICE_EXECUTION'
+                AND b.activity_type = 'EXAM'
+                AND a.activity_start <= b.activity_end
+                AND a.activity_end >= b.activity_start
+              )
+
+              OR
+
+              (
+                b.activity_type = 'SERVICE_EXECUTION'
+                AND a.activity_type = 'EXAM'
+                AND b.activity_start <= a.activity_end
+                AND b.activity_end >= a.activity_start
+              )
             )
         )
 
@@ -937,7 +870,7 @@ export const staffTimeOverlapRule: RuleValidator = {
         status: "PASS",
         severity: rule.severity,
         issueCount: 0,
-        message: "Không phát hiện trùng thời gian nhân viên.",
+        message: "Không phát hiện trùng thời gian nhân viên giữa các hồ sơ.",
         details: {
           conflictCount: 0,
           conflictCaseId: null,
@@ -1022,7 +955,7 @@ export const staffTimeOverlapRule: RuleValidator = {
       issueCount: violations.length,
       message:
         `Phát hiện ${violations.length} hoạt động trùng thời gian với ` +
-        `${conflictCases.length} hồ sơ đối chiếu.`,
+        `${conflictCases.length} hồ sơ khác.`,
       details: {
         conflictCaseId: first.conflict_case_id,
         conflictPatient: {
