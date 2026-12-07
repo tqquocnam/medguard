@@ -37,6 +37,7 @@ function formatActivityName(activityType: string, itemName: string | null): stri
     case "SERVICE_ORDER":
       return `Thời gian y lệnh ${name}`;
 
+    case "CLS_EXECUTION":
     case "ULTRASOUND_EXECUTION":
       return `Thời gian thực hiện ${name}`;
 
@@ -429,7 +430,7 @@ export const staffTimeOverlapRule: RuleValidator = {
 
           UNION ALL
 
-          -- D2. Siêu âm:
+          -- D2. Thực hiện CLS ngoài nội soi:
           -- khoảng thực hiện gắn với NGUOI_THUC_HIEN.
           SELECT
             e.id AS event_id,
@@ -440,7 +441,11 @@ export const staffTimeOverlapRule: RuleValidator = {
               ''
             ) AS staff_code,
 
-            'ULTRASOUND_EXECUTION' AS activity_type,
+            CASE
+              WHEN LOWER(COALESCE(e.item_name, '')) LIKE '%siêu âm%'
+                THEN 'ULTRASOUND_EXECUTION'
+              ELSE 'CLS_EXECUTION'
+            END AS activity_type,
             e.item_code,
             e.item_name,
             e.execution_start AS activity_start,
@@ -451,9 +456,8 @@ export const staffTimeOverlapRule: RuleValidator = {
           WHERE UPPER(COALESCE(e.event_type, ''))
                 IN ('SERVICE', 'LAB', 'CLS', 'DVKT')
 
-            AND LOWER(
-              COALESCE(e.item_name, '')
-            ) LIKE '%siêu âm%'
+            AND LOWER(TRIM(COALESCE(e.item_name, ''))) NOT LIKE 'khám%'
+            AND LOWER(COALESCE(e.item_name, '')) NOT LIKE '%nội soi%'
 
             AND NULLIF(
               TRIM(e.raw_data ->> 'NGUOI_THUC_HIEN'),
@@ -642,13 +646,16 @@ export const staffTimeOverlapRule: RuleValidator = {
               AND b.activity_type = 'ECG_RESULT_DOCTOR_EXAM'
             )
 
-            -- Quy lỗi cho y lệnh CLS trùng khoảng siêu âm của cùng nhân sự.
+            -- Khoảng thực hiện CLS chỉ đối chiếu với các y lệnh và kết quả được hỗ trợ.
             AND (
               (a.activity_type <> 'ULTRASOUND_EXECUTION'
                AND b.activity_type <> 'ULTRASOUND_EXECUTION')
-              OR (a.activity_type IN ('SERVICE_ORDER', 'XRAY_RESULT')
+              OR (a.activity_type IN ('DRUG_ORDER', 'SERVICE_ORDER', 'XRAY_RESULT')
                   AND b.activity_type = 'ULTRASOUND_EXECUTION')
             )
+
+            AND a.activity_type <> 'CLS_EXECUTION'
+            AND (b.activity_type <> 'CLS_EXECUTION' OR a.activity_type = 'DRUG_ORDER')
 
             -- X-quang chỉ quy lỗi cho giờ đọc kết quả trùng khoảng siêu âm.
             AND (
@@ -681,12 +688,14 @@ export const staffTimeOverlapRule: RuleValidator = {
                 a.activity_type NOT IN (
                   'SERVICE_EXECUTION',
                   'ULTRASOUND_EXECUTION',
+                  'CLS_EXECUTION',
                   'ECG_RESULT_DOCTOR_EXAM'
                 )
 
                 AND b.activity_type NOT IN (
                   'SERVICE_EXECUTION',
                   'ULTRASOUND_EXECUTION',
+                  'CLS_EXECUTION',
                   'ECG_RESULT_DOCTOR_EXAM'
                 )
 
@@ -740,6 +749,15 @@ export const staffTimeOverlapRule: RuleValidator = {
                     AND a.activity_start = b.activity_start
                   )
                 )
+              )
+
+              OR
+
+              -- Y lệnh thuốc trùng khoảng thực hiện CLS ở hồ sơ khác.
+              (
+                a.activity_type = 'DRUG_ORDER'
+                AND b.activity_type IN ('ULTRASOUND_EXECUTION', 'CLS_EXECUTION')
+                AND a.activity_start BETWEEN b.activity_start AND b.activity_end
               )
 
               OR
