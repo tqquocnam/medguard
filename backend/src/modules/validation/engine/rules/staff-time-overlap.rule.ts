@@ -652,6 +652,8 @@ export const staffTimeOverlapRule: RuleValidator = {
                AND b.activity_type <> 'ULTRASOUND_EXECUTION')
               OR (a.activity_type IN ('DRUG_ORDER', 'SERVICE_ORDER', 'XRAY_RESULT')
                   AND b.activity_type = 'ULTRASOUND_EXECUTION')
+              OR (a.activity_type = 'ULTRASOUND_EXECUTION'
+                  AND b.activity_type = 'EXAM')
             )
 
             AND a.activity_type <> 'CLS_EXECUTION'
@@ -746,6 +748,22 @@ export const staffTimeOverlapRule: RuleValidator = {
                   (
                     a.activity_end = a.activity_start
                     AND b.activity_end = b.activity_start
+                    AND a.activity_start = b.activity_start
+                  )
+                )
+              )
+
+              OR
+
+              -- Cùng người thực hiện siêu âm và khám ở hai hồ sơ.
+              (
+                a.activity_type = 'ULTRASOUND_EXECUTION'
+                AND b.activity_type = 'EXAM'
+                AND b.activity_start < a.activity_end
+                AND (
+                  a.activity_start < b.activity_end
+                  OR (
+                    b.activity_start = b.activity_end
                     AND a.activity_start = b.activity_start
                   )
                 )
